@@ -46,7 +46,8 @@
   operator deletes it (refused while that device is provisioning). The
   `ProvisioningSession` is deleted when `/api/provision-complete` fires, and
   a `ProvisioningLog` row (time, image, config) is kept in its place, subject
-  to the retention window.
+  to the retention window. An operator can cancel a session that will never
+  complete, which is logged as `provision_canceled`.
 
 - **Log retention is an admin setting, default 30 days, purged lazily.**
   Changeable at runtime in Settings; `indefinite` disables purging. Rows are

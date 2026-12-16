@@ -168,8 +168,9 @@ tracking.
   preference for minimal moving parts — the tradeoff is that on a
   long-idle deployment, expired rows linger until the next provisioning
   event, which is acceptable for a log, not a security control.
-- Only `provision_complete` and `provision_failed` events land in
-  `ProvisioningLog` — lease decisions are not logged. The retention rule
+- Only finished runs land in `ProvisioningLog` (`provision_complete`,
+  `provision_failed`, and `provision_canceled` when an operator cancels a
+  stuck session); provision-request calls are not logged. The retention rule
   covers all device-identifying archival data.
 - `DeviceLogEntry` (see [logging.md](logging.md)) is purged by the same
   `log_retention_days` setting and the same lazy-purge-on-insert pattern —
