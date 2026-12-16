@@ -31,7 +31,14 @@ onMounted(() => log.fetchLog())
             <td :title="e.timestamp">{{ formatTimestamp(e.timestamp) }}</td>
             <td class="font-mono">{{ e.serial }}</td>
             <td>
-              <span class="badge" :class="e.event === 'provision_complete' ? 'badge-success' : 'badge-error'">
+              <span
+                class="badge"
+                :class="{
+                  'badge-success': e.event === 'provision_complete',
+                  'badge-warning': e.event === 'provision_canceled',
+                  'badge-error': e.event !== 'provision_complete' && e.event !== 'provision_canceled',
+                }"
+              >
                 {{ e.event }}
               </span>
             </td>

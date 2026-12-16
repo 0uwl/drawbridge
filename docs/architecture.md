@@ -75,7 +75,8 @@ port. See [database.md](database.md).
 7. The script reports completion with `PUT /api/v1/provision-complete`.
    Drawbridge writes a `ProvisioningLog` row and deletes the session. The
    registered `Device` row stays until an operator deletes it, so a device
-   can be provisioned again.
+   can be provisioned again. If a device never reports back, an operator
+   can cancel its session from the Sessions view.
 8. The script removes the `logging host` line it added.
 
 On C9200CX, the Guestshell has no network stack of its own, so the script

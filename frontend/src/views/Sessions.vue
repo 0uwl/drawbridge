@@ -6,6 +6,11 @@ import { formatTimestamp } from '../utils/format'
 
 const sessions = useSessionsStore()
 onMounted(() => sessions.list())
+
+async function cancel(serial: string): Promise<void> {
+  if (!window.confirm(`Cancel the provisioning session for ${serial}? Use this when the device will never report back.`)) return
+  await sessions.cancel(serial)
+}
 </script>
 
 <template>
@@ -30,6 +35,7 @@ onMounted(() => sessions.list())
             <th>Config</th>
             <th>State</th>
             <th>Approved</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -46,9 +52,12 @@ onMounted(() => sessions.list())
             <td>{{ s.config_file ?? '—' }}</td>
             <td><span class="badge badge-info">{{ s.state }}</span></td>
             <td :title="s.approved_at">{{ formatTimestamp(s.approved_at) }}</td>
+            <td>
+              <button class="btn btn-ghost btn-xs" @click.stop="cancel(s.serial)">Cancel</button>
+            </td>
           </tr>
           <tr v-if="sessions.items.length === 0">
-            <td colspan="7" class="text-center text-base-content/60">No active provisioning sessions</td>
+            <td colspan="8" class="text-center text-base-content/60">No active provisioning sessions</td>
           </tr>
         </tbody>
       </table>

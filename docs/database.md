@@ -49,7 +49,7 @@ class ProvisioningLog(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     serial: Mapped[str]
-    event: Mapped[str]               # 'provision_complete', 'provision_failed'
+    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled'
     image: Mapped[str | None]
     config_file: Mapped[str | None]
     ip: Mapped[str | None]

@@ -28,5 +28,17 @@ export const useSessionsStore = defineStore('sessions', {
         this.loading = false
       }
     },
+
+    async cancel(serial: string): Promise<boolean> {
+      this.error = null
+      try {
+        await client.delete(`/devices/sessions/${encodeURIComponent(serial)}`)
+        this.items = this.items.filter((s) => s.serial !== serial)
+        return true
+      } catch (err) {
+        this.error = (err as Error).message
+        return false
+      }
+    },
   },
 })

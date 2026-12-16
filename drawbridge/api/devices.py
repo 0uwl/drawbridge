@@ -4,7 +4,10 @@ from flask import Blueprint, request
 from flask_login import current_user, login_required
 
 from drawbridge.db import get_session
-from drawbridge.queries import list_devices, add_device, get_device, delete_device, get_provisioning_session, list_sessions
+from drawbridge.queries import (
+    add_device, add_log_entry, delete_device, delete_provisioning_session, get_device, get_provisioning_session,
+    list_devices, list_sessions,
+)
 from drawbridge.utils import error_response, success_response
 
 
@@ -83,5 +86,31 @@ def create_blueprint():
         else:
             active_sessions = list_sessions(db_session)
             return success_response('Returned active sessions', payload=[s.as_dict() for s in active_sessions], level=logging.DEBUG)
+
+    @bp.delete('/sessions/<string:serial>')
+    @login_required
+    def cancel_session(serial: str):
+        """Ends a provisioning session that will never complete (the device
+        died, was unplugged, or the script failed before reporting back), so
+        the device can be deleted or provisioned again. Logged as a
+        provision_canceled event. If the device does report back later, it
+        gets a 404 device_not_active."""
+        db_session = get_session()
+        active = get_provisioning_session(db_session, serial)
+        if active is None:
+            return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
+
+        add_log_entry(
+            db_session,
+            serial=serial,
+            event='provision_canceled',
+            ip=active.ip,
+            image=active.image,
+            config_file=active.config_file,
+            detail=f'canceled by {current_user.username}',
+        )
+        delete_provisioning_session(db_session, serial)
+        db_session.commit()
+        return success_response(f'Session for {serial} canceled')
 
     return bp

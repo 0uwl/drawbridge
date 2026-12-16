@@ -296,3 +296,38 @@ def test_get_session_returns_session_payload(logged_in_client, active_session):
     assert payload['serial'] == active_session.serial
     assert payload['ip'] == active_session.ip
     assert payload['state'] == 'lease_approved'
+
+
+def test_cancel_session_requires_login(app, client):
+    response = client.delete(f'{BASE}/devices/sessions/FJC0000')
+    assert response.status_code == 401
+
+
+def test_cancel_session_returns_404_when_no_session(logged_in_client):
+    response = logged_in_client.delete(f'{BASE}/devices/sessions/FJC0000')
+    assert response.status_code == 404
+    assert response.get_json()['error'] == 'session_not_found'
+
+
+def test_cancel_session_ends_it_logs_it_and_unblocks_delete(app, logged_in_client, client):
+    from drawbridge.models import ProvisioningLog, ProvisioningSession
+
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC0001', 'image': 'cat9k.bin'})
+    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001'})
+    assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 409
+
+    response = logged_in_client.delete(f'{BASE}/devices/sessions/FJC0001')
+    assert response.status_code == 200
+
+    with app.app_context():
+        session = get_session()
+        assert session.get(ProvisioningSession, 'FJC0001') is None
+        entry = session.query(ProvisioningLog).filter_by(serial='FJC0001').one()
+        assert entry.event == 'provision_canceled'
+        assert entry.image == 'cat9k.bin'
+        assert entry.detail == 'canceled by operator'
+
+    # A late report from the device is refused, and the device can now be deleted
+    late = client.put(f'{BASE}/provision-complete', json={'serial': 'FJC0001'})
+    assert late.status_code == 404
+    assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 200

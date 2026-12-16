@@ -53,6 +53,7 @@ GET /api/v1/provision-request?serial=FJC2517X0AB&mac=aa:bb:cc:dd:ee:ff
 | DELETE | `/api/v1/devices/<serial>` | Remove a device (refused while it's provisioning) |
 | GET | `/api/v1/devices/sessions` | Devices provisioning right now |
 | GET | `/api/v1/devices/sessions/<serial>` | One active session |
+| DELETE | `/api/v1/devices/sessions/<serial>` | Cancel a session that will never finish (device died, script failed before reporting). Logs a `provision_canceled` event; a late report from the device then gets `404 device_not_active` |
 | GET | `/api/v1/log` | Provisioning log within the retention window |
 | GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first |
 | GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed |
