@@ -4,9 +4,8 @@
 status/JSON, but not whether the SPA actually *shows* the result to a user
 (e.g. whether a failed login surfaces an error message, or silently
 redirects because of an axios interceptor quirk). This directory is a
-manual, opt-in tier for exactly that gap, following the same pattern as
-`tests/postgres-integration/` and `tests/kea-integration/`: not part of
-`pytest`, not wired into CI.
+manual, opt-in tier for exactly that gap: not part of `pytest`, not wired
+into CI.
 
 ## Running it
 

@@ -32,16 +32,10 @@ cleanup() {
 }
 
 reset_dev_database() {
-    # SQLite only — never touch a real DATABASE_PATH URL (e.g.
-    # postgresql://...). Dev data is explicitly regenerable (alpha.md's
-    # resolved decisions #4), and the schema is still moving during active
-    # alpha development — wiping it every session avoids a stale dev DB
-    # missing a newly added column ("no such column: users.x") the next
-    # time this script runs.
-    if [[ "$DATABASE_PATH" != *"://"* ]]; then
-        echo "==> Resetting dev database ($DATABASE_PATH)"
-        rm -f "$DATABASE_PATH" "$DATABASE_PATH.bootstrap-lock" "$DATABASE_PATH-wal" "$DATABASE_PATH-shm"
-    fi
+    # Dev data is regenerable, and wiping it every session avoids a stale
+    # dev DB missing a newly added column the next time this script runs.
+    echo "==> Resetting dev database ($DATABASE_PATH)"
+    rm -f "$DATABASE_PATH" "$DATABASE_PATH-wal" "$DATABASE_PATH-shm"
 }
 
 clear_uploaded_files() {
