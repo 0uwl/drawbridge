@@ -92,10 +92,9 @@ def get_provisioning_session(session: Session, serial: str) -> ProvisioningSessi
 
 
 def find_active_session_by_ip(session: Session, ip: str) -> ProvisioningSession | None:
-    """Best-effort match of a syslog line's source IP to the ProvisioningSession
-    that pinned it (see beta.md §7's pin-on-first-use model). The in-flight
-    session table is small (a handful of concurrent ZTP runs at most), so a
-    linear scan needs no new index."""
+    """Best-effort match of a syslog line's source IP to the device's
+    in-progress ProvisioningSession. The session table is small (a handful
+    of concurrent ZTP runs at most), so a linear scan needs no index."""
     return session.scalar(select(ProvisioningSession).where(ProvisioningSession.ip == ip))
 
 
@@ -107,25 +106,13 @@ def create_provisioning_session(
     ip: str | None = None,
     image: str | None = None,
     config_file: str | None = None,
-) -> ProvisioningSession | None:
+) -> ProvisioningSession:
     """Idempotent on serial: a device may hit /api/provision-request more
-    than once per boot cycle. A repeat call for an existing serial is only
-    honored if it doesn't contradict what's already pinned — mac/ip are
-    only compared when both the stored value and the new value are present,
-    so a call that hasn't learned a field yet can fill it in later, and a
-    call that omits a field isn't treated as a claim to compare (see
-    beta.md §7). Returns None when a repeat call conflicts with the pinned
-    mac or ip; the caller should treat that as a rejection, not an
-    overwrite. image/config_file are the device's assigned values (from its
-    Device row) at approval time, not a report of what it actually applied
-    — see ProvisioningSession's docstring — and are refreshed on every
-    non-conflicting call regardless of mac/ip."""
+    than once per boot cycle, and a repeat call just refreshes the session
+    with the latest ip/mac and assignment. The ip is kept so syslog lines
+    can be matched to the device (see find_active_session_by_ip)."""
     ps = session.get(ProvisioningSession, serial)
     if ps is not None:
-        if ps.mac is not None and mac is not None and ps.mac != mac:
-            return None
-        if ps.ip is not None and ip is not None and ps.ip != ip:
-            return None
         if mac is not None:
             ps.mac = mac
         if ip is not None:
@@ -138,6 +125,19 @@ def create_provisioning_session(
     )
     session.add(ps)
     return ps
+
+
+def get_default_assignment(session: Session) -> dict | None:
+    """The default image/config/script from Settings, handed to a serial
+    that hasn't been registered. None if no default is set at all."""
+    assignment = {}
+    for key, setting_key in (('image', 'default_image'), ('config_file', 'default_config_file'),
+                             ('script', 'default_script')):
+        setting = get_setting(session, setting_key)
+        assignment[key] = setting.value if setting is not None and setting.value else None
+    if not any(assignment.values()):
+        return None
+    return assignment
 
 
 def delete_provisioning_session(session: Session, serial: str) -> bool:

@@ -171,19 +171,29 @@ def test_create_provisioning_session_matching_repeat_call_is_idempotent(session)
     assert sessions[0].ip == '10.0.0.1'
 
 
-def test_create_provisioning_session_rejects_mismatched_repeat_call(session):
+def test_create_provisioning_session_repeat_call_refreshes_mac_and_ip(session):
     queries.add_device(session, serial='SN1')
     queries.create_provisioning_session(session, serial='SN1', mac='aa:bb', ip='10.0.0.1')
     session.commit()
 
-    result = queries.create_provisioning_session(session, serial='SN1', mac='cc:dd', ip='10.0.0.2')
+    queries.create_provisioning_session(session, serial='SN1', mac='cc:dd', ip='10.0.0.2')
     session.commit()
 
-    assert result is None
     sessions = session.query(ProvisioningSession).all()
     assert len(sessions) == 1
-    assert sessions[0].mac == 'aa:bb'
-    assert sessions[0].ip == '10.0.0.1'
+    assert sessions[0].mac == 'cc:dd'
+    assert sessions[0].ip == '10.0.0.2'
+
+
+def test_get_default_assignment_is_none_without_defaults(session):
+    assert queries.get_default_assignment(session) is None
+
+
+def test_get_default_assignment_returns_set_defaults(session):
+    queries.set_setting(session, 'default_image', 'cat9k.bin')
+    session.commit()
+
+    assert queries.get_default_assignment(session) == {'image': 'cat9k.bin', 'config_file': None, 'script': None}
 
 
 def test_create_provisioning_session_fills_in_previously_unknown_mac(session):
