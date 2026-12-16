@@ -17,7 +17,7 @@ def utcnow_iso() -> str:
 
 
 class Device(Base):
-    """Operator-managed allowlist entry. Exists from registration through the
+    """A registered device and its assignment. Exists from registration through the
     full ZTP lifecycle — not deleted on provisioning so a failed run can be
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
@@ -48,7 +48,7 @@ class ProvisioningSession(Base):
     """Transient record of an in-progress ZTP run. Created when
     /api/v1/provision-request approves a serial; deleted when
     /api/v1/provision-complete fires (success or failure). The Device
-    allowlist row is not touched."""
+    row is not touched."""
     __tablename__ = 'provisioning_sessions'
 
     serial: Mapped[str] = mapped_column(primary_key=True)

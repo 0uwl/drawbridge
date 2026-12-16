@@ -1,84 +1,82 @@
 # Web API
 
-**Entry point:** `drawbridge/main.py` — creates the Flask app via factory function
-`create_app()`. Gunicorn is used as the WSGI server inside the container (see
-[deployment.md](deployment.md)).
+`drawbridge/main.py` creates the Flask app (`create_app()`); Gunicorn runs
+it in the container (see [deployment.md](deployment.md)). `/api/*` routes
+are versioned under `/api/v1`. `/ztp.py` and `/files/*` aren't versioned,
+because devices fetch them by URL.
 
-**Key endpoints:**
+## Device-facing routes (no login)
 
-All `/api/*` paths below are versioned — `API_PREFIX` in `main.py` is
-`/api/v1`, so e.g. `/api/devices` in this table is actually
-`/api/v1/devices`. `/files/*` paths are not versioned.
+Devices have no credentials, so these are open. Drawbridge assumes a
+trusted network.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/v1/provision-request` | Called by the ZTP script's phone-home step on boot; approves or denies provisioning |
-| GET | `/api/v1/devices` | List devices currently pending provisioning |
-| POST | `/api/v1/devices` | Register a new device (serial + optional metadata) |
-| DELETE | `/api/v1/devices/<serial>` | Remove a device from the allowlist |
-| GET | `/api/v1/devices/<serial>` | Get a pending device's status (not history — see `/api/v1/log`) |
-| GET | `/api/v1/devices/sessions` | List all active provisioning sessions |
-| GET | `/api/v1/devices/sessions/<serial>` | Get the active provisioning session for a device |
-| GET | `/files/images` | List uploaded OS images (auth required) |
-| POST | `/files/images` | Upload an OS image (auth required). Optional `sha256` form field — if given, must match the uploaded bytes or the upload is rejected (`422 hash_mismatch`); if omitted, the hash is computed and stored automatically |
-| GET | `/files/images/<filename>` | Download an OS image — unauthenticated, served to devices during ZTP |
-| PUT | `/files/images/<filename>` | Update the stored sha256 for an image (auth required) |
-| DELETE | `/files/images/<filename>` | Delete an OS image (auth required) |
-| GET | `/files/configs` | List uploaded config files (auth required) |
-| POST | `/files/configs` | Upload a config file (auth required). Same optional `sha256` form field behavior as image upload |
-| GET | `/files/configs/<filename>` | Download a config file — unauthenticated, served to devices during ZTP |
-| PUT | `/files/configs/<filename>` | Update the stored sha256 for a config file (auth required) |
-| DELETE | `/files/configs/<filename>` | Delete a config file (auth required) |
-| GET | `/files/scripts` | List uploaded ZTP scripts (auth required) |
-| POST | `/files/scripts` | Upload a ZTP script (auth required). Same optional `sha256` form field behavior as image upload |
-| GET | `/files/scripts/<filename>` | Download a ZTP script — unauthenticated, served to devices during ZTP (Kea's Option 67 boot-file-name points here, see [kea.md](kea.md)) |
-| PUT | `/files/scripts/<filename>` | Update the stored sha256 for a ZTP script (auth required) |
-| DELETE | `/files/scripts/<filename>` | Delete a ZTP script (auth required) |
-| PUT | `/api/v1/provision-complete` | Device reports provisioning outcome; deletes the `ProvisioningSession` row, writes a `ProvisioningLog` row. The `devices` allowlist row is untouched. POST is also accepted for testing/debugging. |
-| GET | `/api/v1/log` | List provisioning log entries (time, image, config file, outcome) within the retention window |
-| POST | `/api/v1/auth/login` | Local username/password login, starts session |
-| POST | `/api/v1/auth/logout` | Ends the current session |
-| GET | `/api/v1/auth/me` | Current authenticated operator (id, username, role, auth_source) |
-| POST | `/api/v1/auth/claim` | First-time password creation for an admin-created local account (`username` + `password`, unauthenticated) |
-| POST | `/api/v1/auth/change-password` | Change the current user's own password (`current_password` + `new_password`, any role) |
-| POST | `/api/v1/auth/reset-password` | Completes a forced password reset (`username` + `current_password` + `new_password`, unauthenticated). Only succeeds when `must_reset_password` is set — see [authentication.md](authentication.md) |
-| GET | `/api/v1/users` | List operator accounts (admin only) |
-| POST | `/api/v1/users` | Create an operator account with no password set yet (admin only) |
-| PUT | `/api/v1/users/<id>` | Change an operator's role (admin only) |
-| DELETE | `/api/v1/users/<id>` | Remove an operator account, no password confirmation required (admin only) |
-| GET | `/api/v1/settings/log-retention` | Current log retention setting (days, or indefinite) |
-| PUT | `/api/v1/settings/log-retention` | Update log retention setting (admin only) |
+| GET | `/ztp.py` | The base ZTP script, with the Drawbridge URL (from the request) and syslog port filled in. Point DHCP Option 67 here |
+| GET | `/api/v1/provision-request?serial=…&mac=…` | Asks what this device should get; see below |
+| PUT, POST | `/api/v1/provision-complete` | Reports the outcome. Body `{"serial", "event", "image", "config_file", "detail"}`; only `serial` is required. Writes a `ProvisioningLog` row and deletes the session |
+| PUT, POST | `/api/v1/device-logs` | One log line from the script. Body `{"serial", "message"}` |
+| GET | `/files/images/<filename>` | Download an image |
+| GET | `/files/configs/<filename>` | Download a config |
+| GET | `/files/scripts/<filename>` | Download an uploaded script |
+| GET | `/health` | Liveness check |
 
-Every `/api/devices`, `/api/log`, `/api/users`, `/api/settings/*`, and
-`GET /files/*` list / `POST /files/*` upload / `PUT /files/*` hash-edit /
-`DELETE /files/*` delete route requires an authenticated session — see
-[authentication.md](authentication.md).
-`GET /files/<type>/<filename>` download endpoints are unauthenticated so that
-IOS XE devices can fetch images, configs, and scripts during ZTP without
-credentials; access is restricted at the network level (provisioning VLAN).
-`/api/provision-request` and `/api/provision-complete` are both open routes
-called by devices, not operators — gated by the serial lookup itself (and,
-at the perimeter, network isolation), not by caller identity. There is no
-secret an anonymous, unregistered device could hold, so no auth decorator
-applies to either route; see [decisions.md](decisions.md) for the
-reasoning and the explicitly-accepted serial-enumeration non-goal.
+The `PUT` routes parse the body as JSON whatever the `Content-Type`,
+because IOS XE's `copy flash:x http://…` sends a PUT without one.
 
-## `/api/v1/provision-request` contract
+### `/api/v1/provision-request`
 
-Called by the ZTP script (`scripts/ztp-base.py`) as its first action after
-fetching the script — a plain `GET` with query-string params, not a JSON
-POST body, since IOS XE's `copy` primitive (the only network I/O available
-from Guestshell — see [decisions.md](decisions.md), "C9200CX network stack
-isolation") can't attach a request body:
+A plain `GET` with query-string parameters, since IOS XE's `copy` can't
+send a request body:
 
 ```
 GET /api/v1/provision-request?serial=FJC2517X0AB&mac=aa:bb:cc:dd:ee:ff
 ```
 
-`mac` is optional (audit/logging only, not used for lookup — the script
-always knows its own real serial via `show version`, so no serial/MAC
-fallback matching is needed here). Responses:
-- `200 OK` → known serial; payload is the `Device` record (image, config
-  file, script to fetch next); a `ProvisioningSession` row is created
-- `404 device_not_found` → unknown serial; script exits, does not proceed
-- `422 missing_parameter` → `serial` missing from the query string
+`mac` is optional and only recorded. Responses:
+
+- `200` with `{"serial", "image", "config_file", "script", ...}`: the
+  device's own assignment if the serial is registered, otherwise the
+  defaults from Settings. A `ProvisioningSession` is created or refreshed
+  with the caller's IP.
+- `404 device_not_found`: not registered and no defaults set. The script
+  exits.
+- `422 missing_parameter`: no `serial`.
+
+## Operator routes (login required)
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/v1/devices/` | List registered devices |
+| POST | `/api/v1/devices/` | Register a device (serial plus optional mac, description, image, config_file, script). Re-registering a serial updates it |
+| GET | `/api/v1/devices/<serial>` | One device |
+| DELETE | `/api/v1/devices/<serial>` | Remove a device (refused while it's provisioning) |
+| GET | `/api/v1/devices/sessions` | Devices provisioning right now |
+| GET | `/api/v1/devices/sessions/<serial>` | One active session |
+| GET | `/api/v1/log` | Provisioning log within the retention window |
+| GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first |
+| GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed |
+| GET, POST | `/files/configs` | List / upload configs |
+| GET, POST | `/files/scripts` | List / upload scripts |
+| PUT | `/files/<type>/<filename>` | Update a file's stored sha256 |
+| DELETE | `/files/<type>/<filename>` | Delete a file |
+| GET | `/api/v1/settings/log-retention` | Retention in days, or `indefinite` |
+| PUT | `/api/v1/settings/log-retention` | Change it (admin) |
+| GET | `/api/v1/settings/defaults` | `{"image", "config_file", "script"}` for unregistered devices |
+| PUT | `/api/v1/settings/defaults` | Change them (admin). Values must name uploaded files; `""` or `null` clears one, a missing key is unchanged |
+| GET, POST | `/api/v1/users` | List / create accounts (admin). Creating returns a one-time claim token |
+| PUT, DELETE | `/api/v1/users/<id>` | Change role / delete (admin). The last admin can't be removed |
+| POST | `/api/v1/users/<id>/reset-password` | Make an account claim a new password (admin) |
+
+## Auth routes
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/api/v1/auth/login` | `{"username", "password"}`. Rate-limited |
+| POST | `/api/v1/auth/logout` | End the session |
+| GET | `/api/v1/auth/me` | Current user `{id, username, role}` |
+| POST | `/api/v1/auth/claim` | First password for a new account: `{"username", "password", "token"}` |
+| POST | `/api/v1/auth/reset-password` | Finish a forced reset: `{"username", "current_password", "new_password"}` |
+| POST | `/api/v1/auth/change-password` | Change your own password |
+
+See [authentication.md](authentication.md) for how accounts work.

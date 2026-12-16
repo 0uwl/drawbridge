@@ -85,16 +85,12 @@ Environment=SECRET_KEY=CHANGE_ME_use_openssl_rand_hex_32
 #Environment=DEFAULT_SCRIPT=
 
 # --- Optional ---
-# If neither of these is set, a random admin password is generated and
-# printed to the container log once on first run.
+# If neither this nor LoadCredential= under [Service] is set, a random
+# admin password is generated and printed to the container log once.
 
 # Sets the initial admin password directly. Forces a password reset on
 # first login, since it sits here in plaintext.
 #Environment=ADMIN_PASSWORD=
-
-# Alternative: load the initial password as a systemd credential instead.
-# Does not force a reset on first login.
-#LoadCredential=admin_password:/path/to/admin-password-secret
 
 # The app only ever writes under /app/data, /app/files and /tmp.
 ReadOnly=true
@@ -102,6 +98,10 @@ Tmpfs=/tmp
 
 [Service]
 Restart=on-failure
+
+# Alternative to ADMIN_PASSWORD: load the initial password as a systemd
+# credential. Does not force a reset on first login. See docs/deployment.md.
+#LoadCredential=admin_password:/path/to/admin-password-secret
 
 [Install]
 WantedBy=default.target
