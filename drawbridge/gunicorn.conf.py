@@ -12,3 +12,14 @@ bind = f"0.0.0.0:{os.environ.get('DRAWBRIDGE_PORT', '8080')}"
 accesslog = None
 errorlog = '-'
 capture_output = False
+
+# UDP port the built-in syslog receiver listens on inside the container
+# (the host publishes 514 to it, see quadlet/drawbridge.container). Set to
+# 0 to turn the receiver off.
+SYSLOG_LISTEN_PORT = int(os.environ.get('SYSLOG_LISTEN_PORT', '10514'))
+
+
+def post_worker_init(worker):
+    if SYSLOG_LISTEN_PORT:
+        from drawbridge import syslog_receiver
+        syslog_receiver.start(worker.wsgi, port=SYSLOG_LISTEN_PORT)
