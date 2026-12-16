@@ -1,7 +1,7 @@
 import pytest
 
 from drawbridge.db import get_session
-from drawbridge.models import Device, ProvisioningSession
+from drawbridge.models import Device, DeviceLogEntry, ProvisioningSession
 from drawbridge.queries import add_device_log_entry
 
 BASE = '/api/v1'
@@ -82,10 +82,17 @@ def test_post_device_log_active_session_without_device_row_is_accepted(client, a
     assert response.status_code == 200
 
 
-def test_post_device_log_unknown_serial_returns_404(client):
+def test_post_device_log_unknown_serial_is_accepted(client):
     response = client.post(f'{BASE}/device-logs', json={'serial': 'UNKNOWN-0001', 'message': 'hi'})
-    assert response.status_code == 404
-    assert response.get_json()['error'] == 'device_not_found'
+    assert response.status_code == 200
+
+
+def test_put_device_log_is_accepted_like_ios_xe_copy_sends_it(client, app, device):
+    """IOS XE's `copy flash:x http://...` sends a PUT with no Content-Type."""
+    response = client.put(f'{BASE}/device-logs', data=b'{"serial": "%s", "message": "via copy"}' % device.serial.encode())
+    assert response.status_code == 200
+    with app.app_context():
+        assert [e.message for e in get_session().query(DeviceLogEntry).all()] == ['via copy']
 
 
 def test_post_device_log_missing_message_returns_422(client, device):
