@@ -21,8 +21,6 @@ DEFAULT_CONFIG_FILE = None
 DEFAULT_SCRIPT = None
 ADMIN_PASSWORD = None
 CREDENTIALS_DIRECTORY = None
-TLS_CERT_PATH = '/app/data/tls/cert.pem'
-TLS_KEY_PATH = '/app/data/tls/key.pem'
 SAML_SETTINGS_PATH = '/app/data/saml'
 
 # Built Vue SPA (frontend/, baked in at image build time — see
@@ -51,7 +49,6 @@ def create_app(config_dict: dict = {}):
     app.config['ADMIN_PASSWORD'] = os.getenv('ADMIN_PASSWORD', ADMIN_PASSWORD)
     app.config['CREDENTIALS_DIRECTORY'] = os.getenv('CREDENTIALS_DIRECTORY', CREDENTIALS_DIRECTORY)
     app.config['SECRET_KEY'] = os.getenv('SECRET_KEY')  # no default — see check below
-    app.config['TLS_DISABLED'] = bool(os.getenv('TLS_DISABLED'))
     app.config['SAML_SETTINGS_PATH'] = os.getenv('SAML_SETTINGS_PATH', SAML_SETTINGS_PATH)
 
     if config_dict:
@@ -60,13 +57,10 @@ def create_app(config_dict: dict = {}):
     if app.testing:
         app.config['LOG_LEVEL'] = 'DEBUG'
 
-    # Beta section 3 makes Drawbridge terminate its own TLS by default (see
-    # drawbridge/gunicorn.conf.py), so there's no longer an "unencrypted
-    # Drawbridge" deployment mode to gate against — except TLS_DISABLED,
-    # the local-dev escape hatch, where SESSION_COOKIE_SECURE would silently
-    # drop the session cookie over plain HTTP instead.
+    # Drawbridge serves plain HTTP on a trusted local network, so the
+    # session cookie must not be marked Secure or browsers would drop it.
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
-    app.config['SESSION_COOKIE_SECURE'] = not app.testing and not app.config['TLS_DISABLED']
+    app.config['SESSION_COOKIE_SECURE'] = False
 
     # Off by default under testing so existing tests don't hit 429s; a
     # rate-limiting test can override this explicitly via config_dict.
