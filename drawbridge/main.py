@@ -22,6 +22,10 @@ DEFAULT_SCRIPT = None
 ADMIN_PASSWORD = None
 CREDENTIALS_DIRECTORY = None
 SAML_SETTINGS_PATH = '/app/data/saml'
+ZTP_SCRIPT_PATH = str(Path(__file__).resolve().parent.parent / 'scripts' / 'ztp-base.py')
+# Port devices send syslog to, as published on the host (the container
+# itself listens on SYSLOG_LISTEN_PORT; see quadlet/drawbridge.container).
+SYSLOG_PORT = '514'
 
 # Built Vue SPA (frontend/, baked in at image build time — see
 # docs/frontend.md). static_folder is disabled below so Flask doesn't
@@ -50,6 +54,8 @@ def create_app(config_dict: dict = {}):
     app.config['CREDENTIALS_DIRECTORY'] = os.getenv('CREDENTIALS_DIRECTORY', CREDENTIALS_DIRECTORY)
     app.config['SECRET_KEY'] = os.getenv('SECRET_KEY')  # no default — see check below
     app.config['SAML_SETTINGS_PATH'] = os.getenv('SAML_SETTINGS_PATH', SAML_SETTINGS_PATH)
+    app.config['ZTP_SCRIPT_PATH'] = os.getenv('ZTP_SCRIPT_PATH', ZTP_SCRIPT_PATH)
+    app.config['SYSLOG_PORT'] = os.getenv('SYSLOG_PORT', SYSLOG_PORT)
 
     if config_dict:
         app.config.update(config_dict)
@@ -107,6 +113,10 @@ def create_app(config_dict: dict = {}):
     from drawbridge.api import leases
     app.register_blueprint(leases.create_blueprint(), url_prefix=f'{API_PREFIX}')
     app.logger.debug("Registered Blueprint 'leases.py'")
+
+    from drawbridge.api import ztp
+    app.register_blueprint(ztp.create_blueprint())
+    app.logger.debug("Registered Blueprint 'ztp.py'")
 
     from drawbridge.api import files
     app.register_blueprint(files.create_blueprint(), url_prefix=f'/files')

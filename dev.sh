@@ -12,7 +12,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 export DRAWBRIDGE_PORT="${DRAWBRIDGE_PORT:-8080}"
 export DATABASE_PATH="${DATABASE_PATH:-./tests/dev-data/drawbridge.db}"
 export FILES_PATH="${FILES_PATH:-./tests/dev-data/files}"
-export KEA_CTRL_URL="${KEA_CTRL_URL:-http://localhost:8081}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-dev}"
 export SECRET_KEY="${SECRET_KEY:-dev-only-insecure-secret-key}"
 mkdir -p tests/dev-data
@@ -90,7 +89,6 @@ podman run --rm --name "$CONTAINER" \
     -e DRAWBRIDGE_PORT \
     -e DATABASE_PATH \
     -e FILES_PATH \
-    -e KEA_CTRL_URL \
     -e ADMIN_PASSWORD \
     -e SECRET_KEY \
     "$IMAGE"
