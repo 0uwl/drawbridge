@@ -8,7 +8,7 @@ from flask_login import current_user
 from werkzeug.utils import secure_filename
 
 from drawbridge.db import get_session
-from drawbridge.queries import add_file, delete_file, get_file, list_files, update_file_hash
+from drawbridge.queries import add_file, delete_file, get_file, touch_session_by_ip, list_files, update_file_hash
 from drawbridge.utils import allowed_file, error_response, is_valid_sha256, success_response
 
 CHUNK_SIZE = 64 * 1024
@@ -49,6 +49,8 @@ def _handle_serve(file_type: str, filename: str):
     db_session = get_session()
     if get_file(db_session, file_type, filename) is None:
         return error_response(f'{filename} not found', 'file_not_found', code=404)
+    touch_session_by_ip(db_session, request.remote_addr)
+    db_session.commit()
     return send_from_directory(_type_dir(file_type), filename)
 
 

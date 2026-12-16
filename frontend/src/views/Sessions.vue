@@ -35,6 +35,7 @@ async function cancel(serial: string): Promise<void> {
             <th>Config</th>
             <th>State</th>
             <th>Approved</th>
+            <th>Last seen</th>
             <th></th>
           </tr>
         </thead>
@@ -52,12 +53,13 @@ async function cancel(serial: string): Promise<void> {
             <td>{{ s.config_file ?? '—' }}</td>
             <td><span class="badge badge-info">{{ s.state }}</span></td>
             <td :title="s.approved_at">{{ formatTimestamp(s.approved_at) }}</td>
+            <td :title="s.last_seen_at">{{ formatTimestamp(s.last_seen_at) }}</td>
             <td>
               <button class="btn btn-ghost btn-xs" @click.stop="cancel(s.serial)">Cancel</button>
             </td>
           </tr>
           <tr v-if="sessions.items.length === 0">
-            <td colspan="8" class="text-center text-base-content/60">No active provisioning sessions</td>
+            <td colspan="9" class="text-center text-base-content/60">No active provisioning sessions</td>
           </tr>
         </tbody>
       </table>

@@ -80,6 +80,7 @@ Environment=SECRET_KEY=CHANGE_ME_use_openssl_rand_hex_32
 # Each only applies on first boot with an empty database. Change the live
 # value later in the Settings UI instead.
 #Environment=LOG_RETENTION_DAYS=30
+#Environment=SESSION_TIMEOUT_MINUTES=60
 #Environment=DEFAULT_IMAGE=
 #Environment=DEFAULT_CONFIG_FILE=
 #Environment=DEFAULT_SCRIPT=

@@ -12,6 +12,7 @@ from drawbridge.queries import (
     delete_user,
     get_default_assignment,
     get_file,
+    get_session_timeout_minutes,
     get_setting,
     get_user_by_id,
     list_provisioning_log,
@@ -149,6 +150,31 @@ def create_blueprint():
         set_setting(session, 'log_retention_days', value, updated_by=current_user.username)
         session.commit()
         return success_response('Log retention updated', payload={'log_retention_days': value})
+
+    @bp.get('/settings/session-timeout')
+    @login_required
+    def get_session_timeout():
+        """Minutes without contact from a device before its provisioning
+        session is ended as timed out. 0 means never."""
+        session = get_session()
+        return success_response(
+            'Returned session timeout', payload={'session_timeout_minutes': get_session_timeout_minutes(session)},
+            level=logging.DEBUG,
+        )
+
+    @bp.put('/settings/session-timeout')
+    @admin_required
+    def put_session_timeout():
+        data = request.get_json(silent=True) or {}
+        value = data.get('session_timeout_minutes')
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return error_response('session_timeout_minutes must be a non-negative integer (0 = never)',
+                                  'invalid_request', code=422)
+
+        session = get_session()
+        set_setting(session, 'session_timeout_minutes', str(value), updated_by=current_user.username)
+        session.commit()
+        return success_response('Session timeout updated', payload={'session_timeout_minutes': value})
 
     @bp.get('/settings/defaults')
     @login_required

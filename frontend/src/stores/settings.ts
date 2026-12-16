@@ -7,6 +7,8 @@ interface SettingsState {
   // 'indefinite') — never a number, frontend never coerces it either.
   logRetentionDays: string | null
   defaults: DefaultAssignment
+  // Minutes without device contact before a session times out; 0 = never.
+  sessionTimeoutMinutes: number | null
   loading: boolean
   error: string | null
 }
@@ -15,6 +17,7 @@ export const useSettingsStore = defineStore('settings', {
   state: (): SettingsState => ({
     logRetentionDays: null,
     defaults: { image: null, config_file: null, script: null },
+    sessionTimeoutMinutes: null,
     loading: false,
     error: null,
   }),
@@ -42,6 +45,35 @@ export const useSettingsStore = defineStore('settings', {
           log_retention_days: value,
         })
         this.logRetentionDays = payload.log_retention_days
+        return true
+      } catch (err) {
+        this.error = (err as Error).message
+        return false
+      } finally {
+        this.loading = false
+      }
+    },
+
+    async fetchSessionTimeout(): Promise<boolean> {
+      this.error = null
+      try {
+        const payload = await client.get<{ session_timeout_minutes: number }>('/settings/session-timeout')
+        this.sessionTimeoutMinutes = payload.session_timeout_minutes
+        return true
+      } catch (err) {
+        this.error = (err as Error).message
+        return false
+      }
+    },
+
+    async updateSessionTimeout(minutes: number): Promise<boolean> {
+      this.loading = true
+      this.error = null
+      try {
+        const payload = await client.put<{ session_timeout_minutes: number }>('/settings/session-timeout', {
+          session_timeout_minutes: minutes,
+        })
+        this.sessionTimeoutMinutes = payload.session_timeout_minutes
         return true
       } catch (err) {
         this.error = (err as Error).message

@@ -39,6 +39,7 @@ class ProvisioningSession(Base):
     state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
                                      # 'updating_software', 'rebooting', 'configuring'
     approved_at: Mapped[str]
+    last_seen_at: Mapped[str | None] # last contact from the device; see architecture.md, "Stuck sessions"
 
 
 class ProvisioningLog(Base):
@@ -49,7 +50,7 @@ class ProvisioningLog(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     serial: Mapped[str]
-    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled'
+    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled', 'provision_timed_out'
     image: Mapped[str | None]
     config_file: Mapped[str | None]
     ip: Mapped[str | None]
@@ -99,6 +100,9 @@ class User(Base, UserMixin):
     created_at: Mapped[str]
     last_login_at: Mapped[str | None]
 ```
+
+`provisioning_sessions.last_seen_at` was added later; `db.py` adds it to
+existing databases on startup (`_add_new_columns`).
 
 Older versions had `auth_source`, `saml_issuer` and `saml_subject` columns
 on `users`. `db.py` drops them on startup (`_drop_legacy_columns`), since
@@ -169,8 +173,8 @@ tracking.
   long-idle deployment, expired rows linger until the next provisioning
   event, which is acceptable for a log, not a security control.
 - Only finished runs land in `ProvisioningLog` (`provision_complete`,
-  `provision_failed`, and `provision_canceled` when an operator cancels a
-  stuck session); provision-request calls are not logged. The retention rule
+  `provision_failed`, `provision_canceled` when an operator cancels a
+  session, `provision_timed_out` when a session times out); provision-request calls are not logged. The retention rule
   covers all device-identifying archival data.
 - `DeviceLogEntry` (see [logging.md](logging.md)) is purged by the same
   `log_retention_days` setting and the same lazy-purge-on-insert pattern —

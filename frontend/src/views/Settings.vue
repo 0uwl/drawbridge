@@ -15,6 +15,7 @@ const isAdmin = computed(() => auth.currentUser?.role === 'admin')
 
 onMounted(async () => {
   settings.fetchLogRetention()
+  if (await settings.fetchSessionTimeout()) timeoutInput.value = settings.sessionTimeoutMinutes ?? 60
   files.list()
   if (await settings.fetchDefaults()) Object.assign(defaultsInput, settings.defaults)
   if (isAdmin.value) users.list()
@@ -23,6 +24,11 @@ onMounted(async () => {
 const retentionInput = ref('')
 async function saveRetention(): Promise<void> {
   await settings.updateLogRetention(retentionInput.value)
+}
+
+const timeoutInput = ref<number>(60)
+async function saveTimeout(): Promise<void> {
+  await settings.updateSessionTimeout(Number(timeoutInput.value))
 }
 
 const defaultsInput = reactive<DefaultAssignment>({ image: null, config_file: null, script: null })
@@ -90,6 +96,25 @@ async function submitChangePassword(): Promise<void> {
         <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
       </form>
       <p class="text-sm text-base-content/60 mt-2">Current value: {{ settings.logRetentionDays ?? 'unset' }}</p>
+    </section>
+
+    <section>
+      <h2 class="text-2xl font-bold mb-4">Session Timeout</h2>
+      <p class="text-sm text-base-content/60 mb-4">
+        A provisioning session ends as timed out when its device hasn't contacted Drawbridge for this long.
+        The device stays registered. Leave room for reboots during image upgrades. 0 turns this off.
+      </p>
+      <form @submit.prevent="saveTimeout" class="flex items-end gap-3">
+        <label class="form-control">
+          <span class="label-text">Minutes</span>
+          <input v-model.number="timeoutInput" type="number" min="0" step="1" class="input input-bordered w-32" :disabled="!isAdmin" />
+        </label>
+        <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
+      </form>
+      <p class="text-sm text-base-content/60 mt-2">
+        Current value:
+        {{ settings.sessionTimeoutMinutes === null ? 'unknown' : settings.sessionTimeoutMinutes === 0 ? 'off' : `${settings.sessionTimeoutMinutes} minute${settings.sessionTimeoutMinutes === 1 ? '' : 's'}` }}
+      </p>
     </section>
 
     <section>

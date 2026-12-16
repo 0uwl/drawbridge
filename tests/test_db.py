@@ -241,3 +241,25 @@ def test_legacy_saml_columns_are_dropped_on_startup(tmp_path):
         session = get_session()
         create_user(session, username='new-operator', role='operator')
         session.commit()
+
+
+def test_last_seen_column_is_added_to_existing_sessions_table(tmp_path):
+    import sqlite3
+
+    from drawbridge import create_app as _create_app
+
+    db_path = tmp_path / 'old.db'
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        'CREATE TABLE provisioning_sessions (serial VARCHAR PRIMARY KEY, mac VARCHAR, ip VARCHAR, image VARCHAR, '
+        'config_file VARCHAR, state VARCHAR NOT NULL, approved_at VARCHAR NOT NULL)'
+    )
+    connection.execute("INSERT INTO provisioning_sessions VALUES ('SN1', NULL, '10.0.0.1', NULL, NULL, 'lease_approved', '2026-01-01T00:00:00.000000+00:00')")
+    connection.commit()
+    connection.close()
+
+    app = _create_app({'TESTING': True, 'DATABASE_PATH': str(db_path), 'FILES_PATH': str(tmp_path / 'files')})
+
+    with app.app_context():
+        columns = {row[1] for row in get_session().execute(text('PRAGMA table_info(provisioning_sessions)'))}
+        assert 'last_seen_at' in columns

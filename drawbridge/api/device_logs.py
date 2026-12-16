@@ -4,7 +4,7 @@ from flask import Blueprint, request
 from flask_login import login_required
 
 from drawbridge.db import get_session
-from drawbridge.queries import add_device_log_entry, list_device_logs
+from drawbridge.queries import add_device_log_entry, get_provisioning_session, list_device_logs, touch_session
 from drawbridge.utils import error_response, success_response
 
 
@@ -35,6 +35,7 @@ def create_blueprint():
             return error_response('Request body is missing required parameter serial/message', 'missing_parameter', code=422)
 
         session = get_session()
+        touch_session(get_provisioning_session(session, serial))
         add_device_log_entry(session, serial=serial, source='script', message=message)
         session.commit()
         return success_response(f'{serial} log recorded')

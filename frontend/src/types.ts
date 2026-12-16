@@ -36,6 +36,7 @@ export interface ProvisioningSession {
   // transitions exist, don't guess them now.
   state: string
   approved_at: string
+  last_seen_at: string
 }
 
 export interface ProvisioningLog {

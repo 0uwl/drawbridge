@@ -39,6 +39,14 @@
   without changing the device. Registration is configuration ("this switch
   gets that image"), not access control.
 
+- **Unresponsive devices are detected by silence, not ping.** A session's
+  `last_seen_at` is refreshed by everything the device sends (script calls,
+  downloads, syslog), and a background greenlet ends sessions silent for
+  longer than the timeout. That needs no extra traffic, works where ICMP is
+  blocked, and doesn't depend on unprivileged ping being allowed in a
+  rootless container. Only the session is ended; the registered device
+  stays.
+
 - **Serial number over MAC.** The serial the script reads from `show
   version` is the identifier. The MAC is recorded but not used for lookup.
 
@@ -46,8 +54,10 @@
   operator deletes it (refused while that device is provisioning). The
   `ProvisioningSession` is deleted when `/api/provision-complete` fires, and
   a `ProvisioningLog` row (time, image, config) is kept in its place, subject
-  to the retention window. An operator can cancel a session that will never
-  complete, which is logged as `provision_canceled`.
+  to the retention window. A session that will never complete times out
+  after the session timeout (default 60 minutes without contact from the
+  device) and is logged as `provision_timed_out`, or an operator can cancel
+  it (`provision_canceled`).
 
 - **Log retention is an admin setting, default 30 days, purged lazily.**
   Changeable at runtime in Settings; `indefinite` disables purging. Rows are

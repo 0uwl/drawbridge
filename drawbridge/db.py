@@ -38,9 +38,11 @@ def _bootstrap_once(app, engine, session_factory):
 
     Base.metadata.create_all(engine)
     _drop_legacy_columns(engine)
+    _add_new_columns(engine)
 
     with session_factory() as session:
         _seed_log_retention(session, app)
+        _seed_session_timeout(session, app)
         _seed_default_image(session, app)
         _seed_default_config_file(session, app)
         _seed_default_script(session, app)
@@ -94,6 +96,28 @@ def _drop_legacy_columns(engine):
             for column in columns:
                 if column in existing:
                     connection.execute(text(f'ALTER TABLE {table} DROP COLUMN {column}'))
+
+
+# Columns added after a table first existed. create_all() only creates
+# missing tables, so these are added to existing databases on startup.
+_NEW_COLUMNS = {'provisioning_sessions': {'last_seen_at': 'VARCHAR'}}
+
+
+def _add_new_columns(engine):
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in _NEW_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {c['name'] for c in inspector.get_columns(table)}
+            for column, sql_type in columns.items():
+                if column not in existing:
+                    connection.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}'))
+
+
+def _seed_session_timeout(session, app):
+    if session.get(Setting, 'session_timeout_minutes') is None:
+        session.add(Setting(key='session_timeout_minutes', value=app.config['SESSION_TIMEOUT_MINUTES']))
 
 
 def _seed_log_retention(session, app):

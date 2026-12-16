@@ -24,6 +24,9 @@ SYSLOG_LISTEN_PORT = int(os.environ.get('SYSLOG_LISTEN_PORT', '10514'))
 
 
 def post_worker_init(worker):
+    from drawbridge import session_reaper
+    session_reaper.start(worker.wsgi)
+
     if SYSLOG_LISTEN_PORT:
         from drawbridge import syslog_receiver
         syslog_receiver.start(worker.wsgi, port=SYSLOG_LISTEN_PORT)

@@ -75,9 +75,26 @@ port. See [database.md](database.md).
 7. The script reports completion with `PUT /api/v1/provision-complete`.
    Drawbridge writes a `ProvisioningLog` row and deletes the session. The
    registered `Device` row stays until an operator deletes it, so a device
-   can be provisioned again. If a device never reports back, an operator
-   can cancel its session from the Sessions view.
+   can be provisioned again. If a device stops contacting Drawbridge, its
+   session times out (see "Stuck sessions" below), or an operator can
+   cancel it from the Sessions view.
 8. The script removes the `logging host` line it added.
+
+## Stuck sessions
+
+Every contact from a device refreshes its session's `last_seen_at`:
+provision-request, device log lines (matched by serial), and file
+downloads and syslog messages (matched by source IP). A background
+greenlet (`drawbridge/session_reaper.py`, started next to the syslog
+receiver) checks every minute and ends any session that has been silent for
+longer than the **session timeout** (Settings, default 60 minutes, `0` =
+never). It logs a `provision_timed_out` entry. The registered device is
+kept, so it provisions again on its next boot. The default leaves room for
+the reboot during an image upgrade, when a device is quiet for several
+minutes.
+
+There's no ICMP ping: silence is measured from the device's own traffic,
+which works through NAT and firewalls that drop ping.
 
 On C9200CX, the Guestshell has no network stack of its own, so the script
 does all of its HTTP through IOS XE's `copy` command instead of Python's
@@ -101,6 +118,7 @@ drawbridge/
 │   ├── main.py                <- Flask app factory, serves the built UI
 │   ├── gunicorn.conf.py       <- one gevent worker; starts the syslog receiver
 │   ├── syslog_receiver.py     <- gevent UDP syslog server
+│   ├── session_reaper.py      <- ends sessions whose device went silent
 │   ├── db.py                  <- SQLite engine, schema creation, admin bootstrap
 │   ├── models.py              <- SQLAlchemy models
 │   ├── queries.py             <- query helpers used by the API

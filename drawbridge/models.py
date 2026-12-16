@@ -59,6 +59,10 @@ class ProvisioningSession(Base):
     state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
                                      # 'updating_software', 'rebooting', 'configuring'
     approved_at: Mapped[str] = mapped_column(default=utcnow_iso)
+    # Last time the device contacted Drawbridge (script calls, file
+    # downloads, syslog). Sessions silent for longer than the
+    # session_timeout_minutes setting are ended as timed out.
+    last_seen_at: Mapped[str | None] = mapped_column(default=utcnow_iso)
 
     def as_dict(self) -> dict:
         return {
@@ -69,6 +73,7 @@ class ProvisioningSession(Base):
             'config_file': self.config_file,
             'state': self.state,
             'approved_at': self.approved_at,
+            'last_seen_at': self.last_seen_at or self.approved_at,
         }
 
 

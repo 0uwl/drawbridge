@@ -113,6 +113,7 @@ def create_provisioning_session(
     can be matched to the device (see find_active_session_by_ip)."""
     ps = session.get(ProvisioningSession, serial)
     if ps is not None:
+        touch_session(ps)
         if mac is not None:
             ps.mac = mac
         if ip is not None:
@@ -138,6 +139,55 @@ def get_default_assignment(session: Session) -> dict | None:
     if not any(assignment.values()):
         return None
     return assignment
+
+
+def touch_session(ps: ProvisioningSession | None) -> None:
+    """Records that the device behind this session just contacted
+    Drawbridge. Accepts None so callers can pass a lookup result as is."""
+    if ps is not None:
+        ps.last_seen_at = utcnow_iso()
+
+
+def touch_session_by_ip(session: Session, ip: str | None) -> None:
+    if ip:
+        touch_session(find_active_session_by_ip(session, ip))
+
+
+def get_session_timeout_minutes(session: Session) -> int:
+    """0 means sessions never time out."""
+    setting = get_setting(session, 'session_timeout_minutes')
+    try:
+        return max(int(setting.value), 0) if setting is not None else 0
+    except ValueError:
+        return 0
+
+
+def expire_stale_sessions(session: Session) -> list[str]:
+    """Ends every session whose device has been silent for longer than the
+    session_timeout_minutes setting, logging each as provision_timed_out.
+    Returns the serials ended. The registered Device rows are untouched."""
+    timeout = get_session_timeout_minutes(session)
+    if timeout == 0:
+        return []
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=timeout)).isoformat(timespec='microseconds')
+    stale = session.scalars(
+        select(ProvisioningSession).where(
+            func.coalesce(ProvisioningSession.last_seen_at, ProvisioningSession.approved_at) < cutoff
+        )
+    ).all()
+    for ps in stale:
+        add_log_entry(
+            session,
+            serial=ps.serial,
+            event='provision_timed_out',
+            ip=ps.ip,
+            image=ps.image,
+            config_file=ps.config_file,
+            detail=f"no contact from the device for {timeout} minute{'' if timeout == 1 else 's'}",
+        )
+        session.delete(ps)
+    return [ps.serial for ps in stale]
 
 
 def delete_provisioning_session(session: Session, serial: str) -> bool:

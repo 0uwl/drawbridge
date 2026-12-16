@@ -6,7 +6,7 @@ from flask_login import current_user, login_required
 from drawbridge.db import get_session
 from drawbridge.queries import (
     add_device, add_log_entry, delete_device, delete_provisioning_session, get_device, get_provisioning_session,
-    list_devices, list_sessions,
+    expire_stale_sessions, list_devices, list_sessions,
 )
 from drawbridge.utils import error_response, success_response
 
@@ -84,6 +84,11 @@ def create_blueprint():
                 return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
             return success_response(f'Session for {serial}', payload=active.as_dict(), level=logging.DEBUG)
         else:
+            # Also done every minute in the background (session_reaper.py);
+            # doing it here keeps the list right when that isn't running,
+            # e.g. under the Flask dev server.
+            if expire_stale_sessions(db_session):
+                db_session.commit()
             active_sessions = list_sessions(db_session)
             return success_response('Returned active sessions', payload=[s.as_dict() for s in active_sessions], level=logging.DEBUG)
 

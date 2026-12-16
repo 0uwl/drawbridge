@@ -63,6 +63,8 @@ GET /api/v1/provision-request?serial=FJC2517X0AB&mac=aa:bb:cc:dd:ee:ff
 | DELETE | `/files/<type>/<filename>` | Delete a file |
 | GET | `/api/v1/settings/log-retention` | Retention in days, or `indefinite` |
 | PUT | `/api/v1/settings/log-retention` | Change it (admin) |
+| GET | `/api/v1/settings/session-timeout` | `{"session_timeout_minutes"}`: minutes without device contact before a session times out; `0` = never |
+| PUT | `/api/v1/settings/session-timeout` | Change it (admin). Non-negative integer |
 | GET | `/api/v1/settings/defaults` | `{"image", "config_file", "script"}` for unregistered devices |
 | PUT | `/api/v1/settings/defaults` | Change them (admin). Values must name uploaded files; `""` or `null` clears one, a missing key is unchanged |
 | GET, POST | `/api/v1/users` | List / create accounts (admin). Creating returns a one-time claim token |

@@ -144,6 +144,7 @@ podman manifest push drawbridge-manifest <registry>/drawbridge:latest
 | `FILES_PATH` | `/app/files` | Root for uploaded files; `images/`, `configs/` and `scripts/` are created on startup |
 | `ZTP_SCRIPT_PATH` | `scripts/ztp-base.py` in the app | Template served at `/ztp.py`. `{{DRAWBRIDGE_URL}}` and `{{SYSLOG_PORT}}` in it are filled in per request |
 | `LOG_LEVEL` | `INFO` | `TRACE`/`DEBUG`/`INFO`/`WARNING`/`ERROR`. `TRACE` also logs every successful API response with the user and IP |
+| `SESSION_TIMEOUT_MINUTES` | `60` | Seeds the session timeout on first run only; change it later in Settings. Minutes without contact from a device before its provisioning session ends as timed out. `0` = never |
 | `LOG_RETENTION_DAYS` | `30` | Seeds the retention setting on first run only; change it later in Settings. `indefinite` disables purging |
 | `DEFAULT_IMAGE` | none | Seeds the default image on first run only; change it later in Settings. Unregistered devices get the defaults, and newly registered devices without an assignment start with them |
 | `DEFAULT_CONFIG_FILE` | none | Same, for the config |

@@ -31,7 +31,7 @@ def parse_message(data: bytes) -> str | None:
 
 
 def record_message(session_factory, ip: str, data: bytes) -> None:
-    from drawbridge.queries import add_device_log_entry, find_active_session_by_ip
+    from drawbridge.queries import add_device_log_entry, find_active_session_by_ip, touch_session
 
     message = parse_message(data)
     if message is None:
@@ -40,6 +40,7 @@ def record_message(session_factory, ip: str, data: bytes) -> None:
     session = session_factory()
     try:
         active = find_active_session_by_ip(session, ip)
+        touch_session(active)
         add_device_log_entry(
             session, serial=active.serial if active else None, source='syslog', message=message,
         )

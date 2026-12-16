@@ -35,8 +35,8 @@ onMounted(() => log.fetchLog())
                 class="badge"
                 :class="{
                   'badge-success': e.event === 'provision_complete',
-                  'badge-warning': e.event === 'provision_canceled',
-                  'badge-error': e.event !== 'provision_complete' && e.event !== 'provision_canceled',
+                  'badge-warning': e.event === 'provision_canceled' || e.event === 'provision_timed_out',
+                  'badge-error': !['provision_complete', 'provision_canceled', 'provision_timed_out'].includes(e.event),
                 }"
               >
                 {{ e.event }}

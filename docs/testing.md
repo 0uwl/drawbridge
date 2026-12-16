@@ -23,6 +23,8 @@ What's covered, roughly by file:
   removing the syslog host.
 - `test_lease_api.py`: provision-request (registered, defaults, 404,
   repeat calls) and provision-complete.
+- `test_session_timeout.py`: stale sessions end and are logged, every kind
+  of device contact refreshes `last_seen_at`, the timeout setting.
 - `test_syslog_receiver.py`: parsing, serial tagging by IP, and a real UDP
   datagram through the gevent server.
 - `test_device_logs_api.py`, `test_devices_api.py`, `test_files_api.py`,
