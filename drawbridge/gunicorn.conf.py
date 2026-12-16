@@ -13,6 +13,10 @@ accesslog = None
 errorlog = '-'
 capture_output = False
 
+# Newer Gunicorn versions open a control socket under $HOME by default; the
+# container's filesystem is read-only, and Drawbridge doesn't use it.
+control_socket_disable = True
+
 # UDP port the built-in syslog receiver listens on inside the container
 # (the host publishes 514 to it, see quadlet/drawbridge.container). Set to
 # 0 to turn the receiver off.
