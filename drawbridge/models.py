@@ -17,7 +17,7 @@ def utcnow_iso() -> str:
 
 
 class Device(Base):
-    """Operator-managed allowlist entry. Exists from registration through the
+    """A registered device and its assignment. Exists from registration through the
     full ZTP lifecycle — not deleted on provisioning so a failed run can be
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
@@ -48,7 +48,7 @@ class ProvisioningSession(Base):
     """Transient record of an in-progress ZTP run. Created when
     /api/v1/provision-request approves a serial; deleted when
     /api/v1/provision-complete fires (success or failure). The Device
-    allowlist row is not touched."""
+    row is not touched."""
     __tablename__ = 'provisioning_sessions'
 
     serial: Mapped[str] = mapped_column(primary_key=True)
@@ -59,6 +59,10 @@ class ProvisioningSession(Base):
     state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
                                      # 'updating_software', 'rebooting', 'configuring'
     approved_at: Mapped[str] = mapped_column(default=utcnow_iso)
+    # Last time the device contacted Drawbridge (script calls, file
+    # downloads, syslog). Sessions silent for longer than the
+    # session_timeout_minutes setting are ended as timed out.
+    last_seen_at: Mapped[str | None] = mapped_column(default=utcnow_iso)
 
     def as_dict(self) -> dict:
         return {
@@ -69,6 +73,7 @@ class ProvisioningSession(Base):
             'config_file': self.config_file,
             'state': self.state,
             'approved_at': self.approved_at,
+            'last_seen_at': self.last_seen_at or self.approved_at,
         }
 
 
@@ -162,12 +167,9 @@ class User(Base, UserMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(unique=True)
     email: Mapped[str | None]
-    password_hash: Mapped[str | None]   # null for SAML-only operators
+    password_hash: Mapped[str | None]   # null until the account is claimed
     claim_token: Mapped[str | None]     # single-use token gating POST /auth/claim, nulled once claimed
     role: Mapped[str]                   # 'admin' or 'operator'
-    auth_source: Mapped[str]            # 'local' or 'saml'
-    saml_issuer: Mapped[str | None]     # IdP entity ID, set once SAML lands
-    saml_subject: Mapped[str | None]    # IdP NameID, set once SAML lands
     is_active: Mapped[bool] = mapped_column(default=True)
     must_reset_password: Mapped[bool] = mapped_column(default=False)  # see docs/authentication.md
     created_at: Mapped[str] = mapped_column(default=utcnow_iso)

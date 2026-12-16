@@ -1,18 +1,15 @@
 # Database
 
-Managed via SQLAlchemy ORM models in `drawbridge/models.py`. `drawbridge/db.py`
-owns the `Engine`/`sessionmaker` and an `init_db(app)` that calls
-`Base.metadata.create_all()` on first run. `DATABASE_PATH` is a bare
-filesystem path by default (SQLite), or a full SQLAlchemy URL such as
-`postgresql+psycopg://user:pass@host/dbname` to use PostgreSQL instead — see
-"Concurrency under multiple Gunicorn workers" below for what that choice
-affects.
+One SQLite file, `/app/data/drawbridge.db` by default (`DATABASE_PATH`).
+SQLAlchemy ORM models live in `drawbridge/models.py`; `drawbridge/db.py`
+creates the engine and, on startup, creates any missing tables, seeds
+settings, and bootstraps the first admin on a fresh database.
 
 ## Schema
 
 ```python
 class Device(Base):
-    """Operator-managed allowlist entry. Exists from registration through the
+    """A registered device and its assignment. Exists from registration through the
     full ZTP lifecycle — not deleted on provisioning so a failed run can be
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
@@ -29,19 +26,20 @@ class Device(Base):
 
 class ProvisioningSession(Base):
     """Transient record of an in-progress ZTP run. Created when
-    /api/provision-request approves a serial; deleted when
+    /api/provision-request hands a serial an assignment; deleted when
     /api/provision-complete fires (success or failure). The Device
-    allowlist row is not touched."""
+    row is not touched."""
     __tablename__ = 'provisioning_sessions'
 
     serial: Mapped[str] = mapped_column(primary_key=True)
     mac: Mapped[str | None]
     ip: Mapped[str | None]
-    image: Mapped[str | None]        # copied from the Device row's assignment at approval time
-    config_file: Mapped[str | None]  # copied from the Device row's assignment at approval time
+    image: Mapped[str | None]        # the assignment handed out (device's own or the defaults)
+    config_file: Mapped[str | None]
     state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
                                      # 'updating_software', 'rebooting', 'configuring'
     approved_at: Mapped[str]
+    last_seen_at: Mapped[str | None] # last contact from the device; see architecture.md, "Stuck sessions"
 
 
 class ProvisioningLog(Base):
@@ -52,7 +50,7 @@ class ProvisioningLog(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     serial: Mapped[str]
-    event: Mapped[str]               # 'provision_complete', 'provision_failed'
+    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled', 'provision_timed_out'
     image: Mapped[str | None]
     config_file: Mapped[str | None]
     ip: Mapped[str | None]
@@ -77,7 +75,9 @@ class ZTPFile(Base):
 
 class Setting(Base):
     """Small admin-configurable key/value store. First row of interest:
-    key='log_retention_days', value='30' (or 'indefinite')."""
+    key='log_retention_days', value='30' (or 'indefinite'), and
+    default_image / default_config_file / default_script, the assignment
+    for unregistered serials."""
     __tablename__ = 'settings'
 
     key: Mapped[str] = mapped_column(primary_key=True)
@@ -92,20 +92,22 @@ class User(Base, UserMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(unique=True)
     email: Mapped[str | None]
-    password_hash: Mapped[str | None]   # null for SAML-only operators
+    password_hash: Mapped[str | None]   # null until the account is claimed
+    claim_token: Mapped[str | None]     # single-use, nulled once claimed
     role: Mapped[str]                   # 'admin' or 'operator'
-    auth_source: Mapped[str]            # 'local' or 'saml'
-    saml_issuer: Mapped[str | None]     # IdP entity ID, set once SAML lands
-    saml_subject: Mapped[str | None]    # IdP NameID, set once SAML lands
     is_active: Mapped[bool] = mapped_column(default=True)
     must_reset_password: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[str]
     last_login_at: Mapped[str | None]
 ```
 
-`auth_source`, `saml_issuer`, and `saml_subject` exist now, ahead of the SAML
-work, so that adding SAML later (see [authentication.md](authentication.md))
-is additive — no migration to widen the `users` table when it happens.
+`provisioning_sessions.last_seen_at` was added later; `db.py` adds it to
+existing databases on startup (`_add_new_columns`).
+
+Older versions had `auth_source`, `saml_issuer` and `saml_subject` columns
+on `users`. `db.py` drops them on startup (`_drop_legacy_columns`), since
+`auth_source` was `NOT NULL` without a default and would otherwise break
+creating users.
 
 `must_reset_password` is set on the bootstrap admin only when its initial
 password came from `ADMIN_PASSWORD` (a plaintext env var) rather than a
@@ -116,69 +118,39 @@ for why those three sources aren't treated the same.
 A request-scoped session is opened per Flask request (e.g. via
 `app.teardown_appcontext`) and closed/rolled back at the end of the request.
 
-## Concurrency under multiple Gunicorn workers
+## Concurrency: one gevent worker
 
-Drawbridge supports two database backends (`DATABASE_PATH`, see above).
-Which one is configured decides how multi-worker concurrency is handled —
-see [decisions.md](decisions.md) for why SQLite is forced single-worker
-rather than the whole app being migrated to Postgres.
+Gunicorn always runs exactly one worker with the `gevent` worker class
+(`drawbridge/gunicorn.conf.py`). That's enough for Drawbridge's load and
+keeps the database simple:
 
-### SQLite (default)
+- gevent runs each request in a greenlet and switches whenever one waits
+  on I/O, so one worker serves many requests at once, e.g. several devices
+  downloading large images while an operator uses the UI.
+- `PRAGMA journal_mode=WAL` (set on every connection) lets reads go ahead
+  while a write is in progress. Drawbridge's writes are small and rare: a
+  few rows per provisioning run, plus syslog lines.
+- `PRAGMA busy_timeout=<SQLITE_BUSY_TIMEOUT_MS>` (default 1000 ms) makes a
+  write wait briefly for the lock instead of failing with `database is
+  locked`.
+- `check_same_thread=False`, because gevent may hand a connection between
+  greenlets in the one process.
+- The engine is created inside `create_app()`, after Gunicorn forks the
+  worker. A `sqlite3` connection shared across `fork()` corrupts the
+  database.
+- With a single process there's nothing to race, so startup schema
+  creation and the admin bootstrap need no locking.
 
-`gunicorn.conf.py` forces `workers = 1` whenever `DATABASE_PATH` resolves to
-SQLite. This is what makes a single worker process the actual, enforced
-multi-*worker* concurrency story for SQLite — not WAL or `busy_timeout`,
-which only matter for the greenlet-level concurrency *within* that one
-process:
-
-- `PRAGMA journal_mode=WAL` is set on every new connection (a SQLAlchemy
-  `connect` event listener in `drawbridge/db.py`). WAL lets readers proceed
-  without blocking on the one in-progress writer — relevant because the
-  `gevent` worker class runs many greenlets inside that single process, all
-  opening connections to the same `drawbridge.db` file.
-- `PRAGMA busy_timeout=<SQLITE_BUSY_TIMEOUT_MS>` is set on every connection
-  so a greenlet retries internally for a short window instead of raising
-  `database is locked` immediately when another greenlet in the same
-  process holds the write lock. Default is `1000`ms.
-- The SQLAlchemy `Engine` is created inside `create_app()`, i.e. after
-  Gunicorn forks the worker — not at module import time. A `sqlite3`
-  connection shared across a `fork()` corrupts the database. `connect_args`
-  includes `check_same_thread=False` since gevent can hand a checked-out
-  connection between greenlets within the one process.
-- WAL mode requires the database file on a local filesystem — true here
-  (bind-mounted host directory on the same Ubuntu host), not network
-  storage. WAL also produces `drawbridge.db-wal` and `drawbridge.db-shm`
-  alongside the main file; any backup tooling must capture all three, not
-  just `drawbridge.db`.
-- First-run schema creation + seeding + admin bootstrap is serialized by an
-  `fcntl.flock`-based advisory lock (`drawbridge/db.py`'s `_bootstrap_once`)
-  on a `DATABASE_PATH + '.bootstrap-lock'` sidecar file. With `workers = 1`
-  enforced, only one process is ever inside it — the lock is unconditionally
-  sufficient, not a race mitigation. (This replaces an earlier, genuinely
-  reproducing Gunicorn multi-worker bootstrap race — see
-  [kea-hook-findings.md](kea-hook-findings.md) #5.)
-
-### PostgreSQL (opt-in)
-
-Setting `DATABASE_PATH` to a `postgresql+psycopg://...` URL allows multiple
-workers (`WORKERS` env var, default `4`) — ordinary write concurrency is
-Postgres's normal MVCC/row-locking, so none of the SQLite-specific pragmas
-above apply (`_create_engine()` skips them for any non-SQLite dialect). The
-same first-run critical section is serialized with a `pg_advisory_lock`/
-`pg_advisory_unlock` pair instead of a file lock — same structure as the
-SQLite path, a different underlying primitive.
-
-**Coverage note:** the Postgres branch is structurally parallel to the
-tested SQLite path but isn't itself exercised by the test suite (no live
-Postgres server in CI) — see [testing.md](testing.md).
+Back up all three files: `drawbridge.db`, `drawbridge.db-wal` and
+`drawbridge.db-shm`. The database must be on a local filesystem (WAL doesn't
+work on network storage), which a bind-mounted host directory is.
 
 ## Log Retention & Data Minimisation
 
-Drawbridge is not an inventory system in spirit, though the `Device`
-allowlist row itself persists until an operator explicitly deletes it (see
-the `Device` docstring above). What's transient is the `ProvisioningSession`,
-deleted as soon as `/api/provision-complete` fires (see
-[architecture.md](architecture.md), DHCP Flow). What persists past that
+Drawbridge isn't an inventory system, though a registered `Device` row
+stays until an operator deletes it. What's transient is the
+`ProvisioningSession`, deleted as soon as `/api/provision-complete` fires
+(see [architecture.md](architecture.md), "Provisioning flow"). What persists past that
 point is `ProvisioningLog`: when a device was provisioned and what
 image/config file it received, for audit and troubleshooting, not asset
 tracking.
@@ -200,8 +172,9 @@ tracking.
   preference for minimal moving parts — the tradeoff is that on a
   long-idle deployment, expired rows linger until the next provisioning
   event, which is acceptable for a log, not a security control.
-- Only `provision_complete` and `provision_failed` events land in
-  `ProvisioningLog` — lease decisions are not logged. The retention rule
+- Only finished runs land in `ProvisioningLog` (`provision_complete`,
+  `provision_failed`, `provision_canceled` when an operator cancels a
+  session, `provision_timed_out` when a session times out); provision-request calls are not logged. The retention rule
   covers all device-identifying archival data.
 - `DeviceLogEntry` (see [logging.md](logging.md)) is purged by the same
   `log_retention_days` setting and the same lazy-purge-on-insert pattern —

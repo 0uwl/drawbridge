@@ -1,114 +1,60 @@
-# ZTP Client Logging
+# Device logs
 
-Drawbridge collects logs from ZTP devices during provisioning from two
-sources — the script's own structured events, and the device's raw syslog —
-and stores both as `DeviceLogEntry` rows, viewable in the GUI filtered by
-serial. This is distinct from `ProvisioningLog` (see
-[database.md](database.md), "Log Retention & Data Minimisation"): that's a
-structured provisioning-*outcome* audit trail (one row per completed/failed
-run); this is a raw, high-volume live log feed.
+While a device provisions, Drawbridge collects two kinds of log lines and
+stores both as `DeviceLogEntry` rows, shown in the Device Logs view
+(filterable by serial):
 
-**Decision: in-container rsyslog via s6-overlay, not a sidecar container.**
-One image to deploy/update, at the cost of adding a process supervisor to
-what was a single-process `Containerfile`. This repo has no
-pod/multi-container orchestration anywhere else, so a sidecar would have
-introduced that pattern for this one feature; in-container keeps the
-poller's DB access in-process (reusing `db.py`'s session machinery
-directly) instead of crossing a container boundary.
+- **script**: progress lines the ZTP script sends to
+  `PUT /api/v1/device-logs` (start, assignment result, completion);
+- **syslog**: the device's own syslog, which the script points at
+  Drawbridge for the duration of provisioning.
 
-## Container layer
+This is separate from `ProvisioningLog`, which holds one row per finished
+run (see [database.md](database.md)).
 
-`ENTRYPOINT ["/init"]` (s6-overlay) supervises three sibling `longrun`
-services, defined under `container/s6-rc.d/`:
+## Syslog receiver
 
-- **`gunicorn`** — the app itself, unchanged from before.
-- **`rsyslog`** — listens for device syslog on UDP+TCP `:10514` (see
-  `container/rsyslog-drawbridge.conf`), writes matched lines to a named
-  pipe at `/run/rsyslog/devicelog.fifo`.
-- **`log-poller`** (`drawbridge/log_poller.py`) — tails that FIFO and
-  inserts each line as a `DeviceLogEntry` via the existing
-  `app.extensions['db_session_factory']` (the same hook `db.py`'s
-  request-scoped `get_session()` is built on, used directly here since the
-  poller isn't inside a Flask request).
+IOS XE can only send syslog over UDP or TCP, not HTTP, so Drawbridge has a
+small built-in receiver: `drawbridge/syslog_receiver.py`, a gevent
+`DatagramServer`. `gunicorn.conf.py` starts it from the `post_worker_init`
+hook, inside the single Gunicorn worker, so it shares the app's database
+engine and needs no extra process, supervisor or container.
 
-**Why :10514, not the standard :514**: 514 is a privileged port, and the
-image runs as non-root UID 1000 throughout (no `CAP_NET_BIND_SERVICE`, no
-root init phase for s6-overlay). Podman remaps the standard port at the
-network layer instead — see `quadlet/drawbridge.container`'s
-`PublishPort=514:10514/udp` and `/tcp`.
+- It listens on UDP `SYSLOG_LISTEN_PORT` (default `10514`) inside the
+  container. Port 514 is privileged and the image never runs as root, so
+  the Quadlet unit publishes host `514/udp` to `10514` instead.
+- The `<PRI>` prefix is stripped, empty datagrams are ignored, and messages
+  are cut off at 4096 characters.
+- The sender's IP is matched against active `ProvisioningSession` rows
+  (`queries.find_active_session_by_ip`); if one matches, the row gets that
+  session's serial, otherwise the serial stays empty.
+- Set `SYSLOG_LISTEN_PORT=0` to turn the receiver off.
 
-**Why a named pipe (`ompipe`), not a plain file (`omfile`)**: a file on
-tmpfs would need the poller to also solve rotation/truncation — a real race
-against rsyslog concurrently writing. A FIFO has no backing storage: the
-kernel pipe buffer gives natural backpressure and needs zero rotation
-logic. Trade-off: if rsyslogd restarts, the poller's open read-end sees EOF
-and must reopen — handled by a plain retry loop in `log_poller.py`, not new
-machinery. No s6 ordering dependency exists between `rsyslog` and
-`log-poller` — the poller's `FileNotFoundError` retry absorbs "poller
-started before the FIFO exists," and `open()`'s blocking-until-writer
-semantics absorb "poller opened before rsyslog."
+TCP syslog isn't supported. UDP is what the script configures and what
+every IOS XE release supports.
 
-No unit test covers the supervisor/rsyslog wiring itself (infra, not
-logic) — see [deployment.md](deployment.md) for the manual smoke test.
+## Script side
 
-## Data model
+`scripts/ztp-base.py`:
 
-```python
-class DeviceLogEntry(Base):
-    __tablename__ = 'device_logs'
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    serial: Mapped[str | None]  # nullable — syslog may arrive before a serial is matched
-    source: Mapped[str]         # 'script' | 'syslog'
-    message: Mapped[str]
-    timestamp: Mapped[str] = mapped_column(default=utcnow_iso)
-```
+- `configure_syslog(True)` runs
+  `logging host <drawbridge-host> transport udp port <SYSLOG_PORT>` and
+  `logging trap informational` at the start. `SYSLOG_PORT` (default `514`)
+  is filled in by `/ztp.py` from the `SYSLOG_PORT` environment variable, so
+  set it if you publish a different host port.
+- `configure_syslog(False)` removes the `logging host` line again at the
+  end, even if provisioning failed. Set `REMOVE_SYSLOG_HOST_WHEN_DONE = False`
+  in the script to keep it.
+- `log_to_server()` sends the progress lines. It's best-effort: a failure
+  to log never stops provisioning.
 
-Purged by the same `log_retention_days` `Setting` row `ProvisioningLog`
-uses, via the same lazy-purge-on-insert pattern (`queries.py`'s
-`add_device_log_entry`/`purge_expired_device_logs`) — not a second,
-independently configured retention knob.
+## Retention
 
-**Syslog→serial correlation**: rsyslog's `dblog` template
-(`container/rsyslog-drawbridge.conf`) prefixes each line with
-`%fromhost-ip%`. `log_poller.py` looks up the active
-`ProvisioningSession` whose `ip` matches (`queries.find_active_session_by_ip`,
-a linear scan — the in-flight session table is small enough that no index
-is warranted) and stamps that session's `serial` on the row if found;
-otherwise `serial` stays `null`. Without this, syslog-sourced rows could
-never be filtered by device, defeating half the feature's stated purpose.
-
-## API
-
-- **`GET /api/v1/device-logs?serial=<serial>`** (`drawbridge/api/device_logs.py`,
-  `@login_required`) — returns `DeviceLogEntry` rows, most recent first,
-  optionally filtered by serial. Mirrors `GET /api/v1/log`'s shape
-  (`ProvisioningLog`) but is its own route/blueprint, not a repurposing of
-  it — different model, different concern.
-- **`POST /api/v1/device-logs`** (same file, no auth decorator — same
-  posture as `leases.py`'s `provision-request`/`provision-complete`: gated
-  by a serial lookup, not caller identity) — called by the ZTP script's
-  `log_to_server()`. Body: `{"serial": "...", "message": "..."}`. `source`
-  is never client-supplied; the route always stamps `'script'`.
-  `'syslog'` rows are written directly by the poller, which already holds
-  a DB session in-process — bouncing syslog through this same HTTP
-  endpoint would be a pointless extra hop.
-
-## Device script
-
-`scripts/ztp-base.py`'s `log_to_server(serial, message, platform)` shares
-`report_status`'s PUT-JSON transport (`_put_json`, the same three-way
-C9200CX/other-platform/local-testing dispatch documented in
-[decisions.md](decisions.md)). Called from `main()` at three points: start,
-after the provision-request decision, and on completion. On real hardware,
-the device is also configured to send its own syslog
-(`logging host <drawbridge-ip> transport {udp|tcp} port 514`) to
-Drawbridge — no realistic way to unit-test that device-side config without
-hardware, documented here as manually verified, same posture as other
-C9200CX-dependent behavior in this file.
+`DeviceLogEntry` rows are purged by the same `log_retention_days` setting
+as `ProvisioningLog`, lazily on insert (see [database.md](database.md)).
 
 ## GUI
 
-`views/DeviceLogs.vue` (`stores/deviceLogs.ts`), routed at `/device-logs`,
-optionally filtered via a `?serial=` query param. Reached either directly
-or by clicking a row in `views/Sessions.vue` (the active-session join
-point).
+`views/DeviceLogs.vue` (`stores/deviceLogs.ts`) at `/device-logs`,
+optionally filtered with `?serial=`. Clicking a row in the Sessions view
+opens it for that device.

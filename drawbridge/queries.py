@@ -92,10 +92,9 @@ def get_provisioning_session(session: Session, serial: str) -> ProvisioningSessi
 
 
 def find_active_session_by_ip(session: Session, ip: str) -> ProvisioningSession | None:
-    """Best-effort match of a syslog line's source IP to the ProvisioningSession
-    that pinned it (see beta.md §7's pin-on-first-use model). The in-flight
-    session table is small (a handful of concurrent ZTP runs at most), so a
-    linear scan needs no new index."""
+    """Best-effort match of a syslog line's source IP to the device's
+    in-progress ProvisioningSession. The session table is small (a handful
+    of concurrent ZTP runs at most), so a linear scan needs no index."""
     return session.scalar(select(ProvisioningSession).where(ProvisioningSession.ip == ip))
 
 
@@ -107,25 +106,14 @@ def create_provisioning_session(
     ip: str | None = None,
     image: str | None = None,
     config_file: str | None = None,
-) -> ProvisioningSession | None:
+) -> ProvisioningSession:
     """Idempotent on serial: a device may hit /api/provision-request more
-    than once per boot cycle. A repeat call for an existing serial is only
-    honored if it doesn't contradict what's already pinned — mac/ip are
-    only compared when both the stored value and the new value are present,
-    so a call that hasn't learned a field yet can fill it in later, and a
-    call that omits a field isn't treated as a claim to compare (see
-    beta.md §7). Returns None when a repeat call conflicts with the pinned
-    mac or ip; the caller should treat that as a rejection, not an
-    overwrite. image/config_file are the device's assigned values (from its
-    Device row) at approval time, not a report of what it actually applied
-    — see ProvisioningSession's docstring — and are refreshed on every
-    non-conflicting call regardless of mac/ip."""
+    than once per boot cycle, and a repeat call just refreshes the session
+    with the latest ip/mac and assignment. The ip is kept so syslog lines
+    can be matched to the device (see find_active_session_by_ip)."""
     ps = session.get(ProvisioningSession, serial)
     if ps is not None:
-        if ps.mac is not None and mac is not None and ps.mac != mac:
-            return None
-        if ps.ip is not None and ip is not None and ps.ip != ip:
-            return None
+        touch_session(ps)
         if mac is not None:
             ps.mac = mac
         if ip is not None:
@@ -138,6 +126,68 @@ def create_provisioning_session(
     )
     session.add(ps)
     return ps
+
+
+def get_default_assignment(session: Session) -> dict | None:
+    """The default image/config/script from Settings, handed to a serial
+    that hasn't been registered. None if no default is set at all."""
+    assignment = {}
+    for key, setting_key in (('image', 'default_image'), ('config_file', 'default_config_file'),
+                             ('script', 'default_script')):
+        setting = get_setting(session, setting_key)
+        assignment[key] = setting.value if setting is not None and setting.value else None
+    if not any(assignment.values()):
+        return None
+    return assignment
+
+
+def touch_session(ps: ProvisioningSession | None) -> None:
+    """Records that the device behind this session just contacted
+    Drawbridge. Accepts None so callers can pass a lookup result as is."""
+    if ps is not None:
+        ps.last_seen_at = utcnow_iso()
+
+
+def touch_session_by_ip(session: Session, ip: str | None) -> None:
+    if ip:
+        touch_session(find_active_session_by_ip(session, ip))
+
+
+def get_session_timeout_minutes(session: Session) -> int:
+    """0 means sessions never time out."""
+    setting = get_setting(session, 'session_timeout_minutes')
+    try:
+        return max(int(setting.value), 0) if setting is not None else 0
+    except ValueError:
+        return 0
+
+
+def expire_stale_sessions(session: Session) -> list[str]:
+    """Ends every session whose device has been silent for longer than the
+    session_timeout_minutes setting, logging each as provision_timed_out.
+    Returns the serials ended. The registered Device rows are untouched."""
+    timeout = get_session_timeout_minutes(session)
+    if timeout == 0:
+        return []
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=timeout)).isoformat(timespec='microseconds')
+    stale = session.scalars(
+        select(ProvisioningSession).where(
+            func.coalesce(ProvisioningSession.last_seen_at, ProvisioningSession.approved_at) < cutoff
+        )
+    ).all()
+    for ps in stale:
+        add_log_entry(
+            session,
+            serial=ps.serial,
+            event='provision_timed_out',
+            ip=ps.ip,
+            image=ps.image,
+            config_file=ps.config_file,
+            detail=f"no contact from the device for {timeout} minute{'' if timeout == 1 else 's'}",
+        )
+        session.delete(ps)
+    return [ps.serial for ps in stale]
 
 
 def delete_provisioning_session(session: Session, serial: str) -> bool:
@@ -170,37 +220,7 @@ def create_user(session: Session, *, username: str, role: str) -> User:
     """Admin-created account: no password set yet — password_hash stays NULL
     until the user claims it via POST /api/auth/claim, using the claim_token
     generated here (see docs/authentication.md)."""
-    user = User(username=username, role=role, auth_source='local', claim_token=secrets.token_urlsafe(32))
-    session.add(user)
-    return user
-
-
-def get_or_create_saml_user(
-    session: Session, *, issuer: str, subject: str, attributes: dict | None = None, role: str = 'operator',
-) -> User:
-    """Upserts a User keyed on (saml_issuer, saml_subject) — the IdP-issued
-    identity, not username, since SAML accounts self-provision on first
-    assertion instead of being admin-created like local ones. New accounts
-    default to 'operator'; SAML carries no group-to-role mapping (out of
-    scope — see beta.md section 4, "generic SP side only")."""
-    user = session.scalar(select(User).where(User.saml_issuer == issuer, User.saml_subject == subject))
-    if user is not None:
-        return user
-
-    email = None
-    if attributes:
-        values = attributes.get('email') or attributes.get('emailAddress')
-        if values:
-            email = values[0]
-
-    user = User(
-        username=f'saml:{subject}',
-        email=email,
-        role=role,
-        auth_source='saml',
-        saml_issuer=issuer,
-        saml_subject=subject,
-    )
+    user = User(username=username, role=role, claim_token=secrets.token_urlsafe(32))
     session.add(user)
     return user
 

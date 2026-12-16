@@ -10,6 +10,9 @@ from drawbridge.queries import (
     count_admins,
     create_user,
     delete_user,
+    get_default_assignment,
+    get_file,
+    get_session_timeout_minutes,
     get_setting,
     get_user_by_id,
     list_provisioning_log,
@@ -108,9 +111,6 @@ def create_blueprint():
         if user is None:
             return error_response(f"User with ID {user_id} not found", 'user_not_found', code=404)
 
-        if user.auth_source != 'local':
-            return error_response('Only local accounts can be reset this way', 'invalid_request', code=400)
-
         clear_user_password(session, user)
         session.commit()
         return success_response(
@@ -151,7 +151,70 @@ def create_blueprint():
         session.commit()
         return success_response('Log retention updated', payload={'log_retention_days': value})
 
+    @bp.get('/settings/session-timeout')
+    @login_required
+    def get_session_timeout():
+        """Minutes without contact from a device before its provisioning
+        session is ended as timed out. 0 means never."""
+        session = get_session()
+        return success_response(
+            'Returned session timeout', payload={'session_timeout_minutes': get_session_timeout_minutes(session)},
+            level=logging.DEBUG,
+        )
+
+    @bp.put('/settings/session-timeout')
+    @admin_required
+    def put_session_timeout():
+        data = request.get_json(silent=True) or {}
+        value = data.get('session_timeout_minutes')
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return error_response('session_timeout_minutes must be a non-negative integer (0 = never)',
+                                  'invalid_request', code=422)
+
+        session = get_session()
+        set_setting(session, 'session_timeout_minutes', str(value), updated_by=current_user.username)
+        session.commit()
+        return success_response('Session timeout updated', payload={'session_timeout_minutes': value})
+
+    @bp.get('/settings/defaults')
+    @login_required
+    def get_defaults():
+        """Image/config/script handed to a serial that isn't registered."""
+        session = get_session()
+        defaults = get_default_assignment(session) or {key: None for key in _DEFAULT_KEYS}
+        return success_response('Returned defaults', payload=defaults, level=logging.DEBUG)
+
+    @bp.put('/settings/defaults')
+    @admin_required
+    def put_defaults():
+        """Sets any of image/config_file/script. An empty string or null
+        clears that default; a key that's left out is unchanged."""
+        data = request.get_json(silent=True) or {}
+        session = get_session()
+
+        for key, (setting_key, file_type) in _DEFAULT_KEYS.items():
+            if key not in data:
+                continue
+            value = data[key] or ''
+            if not isinstance(value, str):
+                return error_response(f'{key} must be a filename or empty', 'invalid_request', code=422)
+            if value and get_file(session, file_type, value) is None:
+                return error_response(f'No {file_type} named {value}', 'file_not_found', code=422)
+            set_setting(session, setting_key, value, updated_by=current_user.username)
+
+        session.commit()
+        defaults = get_default_assignment(session) or {key: None for key in _DEFAULT_KEYS}
+        return success_response('Defaults updated', payload=defaults)
+
     return bp
+
+
+# Default assignment key -> (Setting key, file type it must name).
+_DEFAULT_KEYS = {
+    'image': ('default_image', 'image'),
+    'config_file': ('default_config_file', 'config'),
+    'script': ('default_script', 'script'),
+}
 
 
 def _user_dict(user) -> dict:
@@ -159,7 +222,6 @@ def _user_dict(user) -> dict:
         'id': user.id,
         'username': user.username,
         'role': user.role,
-        'auth_source': user.auth_source,
         'is_claimed': user.password_hash is not None,
         'created_at': user.created_at,
         'last_login_at': user.last_login_at,

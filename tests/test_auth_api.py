@@ -16,7 +16,6 @@ def test_login_returns_200_and_user_payload_on_correct_credentials(client, user)
     payload = response.get_json()['payload']
     assert payload['username'] == user.username
     assert payload['role'] == 'operator'
-    assert payload['auth_source'] == 'local'
     assert 'id' in payload
 
 
@@ -31,8 +30,8 @@ def test_login_returns_401_on_unknown_username(client):
     assert response.status_code == 401
 
 
-def test_login_returns_401_for_saml_only_account(client, saml_user):
-    response = client.post(f'{BASE}/auth/login', json={'username': saml_user.username, 'password': 'anything'})
+def test_login_returns_401_for_unclaimed_account(client, unclaimed_user):
+    response = client.post(f'{BASE}/auth/login', json={'username': unclaimed_user.username, 'password': 'anything'})
     assert response.status_code == 401
 
 
@@ -152,11 +151,6 @@ def test_claim_allows_login_afterwards(client, unclaimed_user):
 
 def test_claim_returns_400_when_already_claimed(client, user):
     response = client.post(f'{BASE}/auth/claim', json={'username': user.username, 'password': 'whatever-123', 'token': 'x'})
-    assert response.status_code == 400
-
-
-def test_claim_returns_400_for_saml_only_account(client, saml_user):
-    response = client.post(f'{BASE}/auth/claim', json={'username': saml_user.username, 'password': 'whatever-123', 'token': 'x'})
     assert response.status_code == 400
 
 

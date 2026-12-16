@@ -50,3 +50,64 @@ def test_golden_path_register_provision_log_remove(app, logged_in_admin_client, 
     assert response.status_code == 200
     with app.app_context():
         assert get_session().get(Device, SERIAL) is None
+
+
+def _run_served_script(client, monkeypatch, serial):
+    """Fetches /ztp.py the way a device would and runs it, with urllib
+    routed into the Flask test client instead of the network."""
+    import io
+    import types
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    source = client.get('/ztp.py', base_url='http://drawbridge.test:8080').get_data(as_text=True)
+
+    def fake_urlopen(target, timeout=None, **kwargs):
+        if isinstance(target, urllib.request.Request):
+            url, method, body = target.full_url, target.get_method(), target.data
+        else:
+            url, method, body = target, 'GET', None
+        parts = urlsplit(url)
+        assert f'{parts.scheme}://{parts.netloc}' == 'http://drawbridge.test:8080'
+        path = parts.path + (f'?{parts.query}' if parts.query else '')
+        response = client.open(path, method=method, data=body)
+        if response.status_code >= 400:
+            raise urllib.error.HTTPError(url, response.status_code, 'error', {}, io.BytesIO(response.data))
+        return io.BytesIO(response.data)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    monkeypatch.setenv('ZTP_TEST_SERIAL', serial)
+    module = types.ModuleType('served_ztp')
+    exec(compile(source, 'ztp.py', 'exec'), module.__dict__)
+    module.main()
+
+
+def test_golden_path_with_the_served_script(app, logged_in_admin_client, client, monkeypatch):
+    from drawbridge.models import DeviceLogEntry, ProvisioningLog
+
+    logged_in_admin_client.post(f'{BASE}/devices/', json={'serial': SERIAL, 'image': 'cat9k.bin', 'config_file': 'base.cfg'})
+
+    _run_served_script(client, monkeypatch, SERIAL)
+
+    with app.app_context():
+        session = get_session()
+        assert session.get(ProvisioningSession, SERIAL) is None
+        logs = session.query(ProvisioningLog).filter_by(serial=SERIAL).all()
+        assert [(entry.event, entry.image, entry.config_file) for entry in logs] == [
+            ('provision_complete', 'cat9k.bin', 'base.cfg'),
+        ]
+        messages = [entry.message for entry in session.query(DeviceLogEntry).filter_by(serial=SERIAL)]
+        assert messages == ['provisioning started', 'provision-request: assigned', 'provisioning complete']
+
+
+def test_served_script_for_unknown_serial_without_defaults_does_nothing(app, client, monkeypatch):
+    from drawbridge.models import DeviceLogEntry, ProvisioningLog
+
+    _run_served_script(client, monkeypatch, 'UNKNOWN-0001')
+
+    with app.app_context():
+        session = get_session()
+        assert session.query(ProvisioningLog).count() == 0
+        messages = [entry.message for entry in session.query(DeviceLogEntry)]
+        assert messages == ['provisioning started', 'provision-request: nothing assigned/unreachable']

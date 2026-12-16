@@ -1,163 +1,137 @@
 # Architecture
 
-## What This Project Is
+## What this is
 
-A Zero Touch Provisioning (ZTP) system for Cisco IOS XE devices. It replaces manual Day 0 configuration by automatically
-serving a Python provisioning script to devices when they first boot with no
-startup config.
+A small web tool for provisioning Cisco IOS XE devices with Classic Zero
+Touch Provisioning (ZTP) on a local network. You register devices by
+serial number, upload images and configs, assign them, and watch the
+devices provision themselves. Everything runs in one container over plain
+HTTP.
 
-This is a hardened classic ZTP implementation, not Cisco's sZTP (RFC 8572).
-The decision to avoid sZTP was deliberate — sZTP requires per-device Ownership
-Vouchers from Cisco's MASA server, a Pinned Domain Certificate, and significant
-PKI infrastructure. The security model here achieves comparable protection for
-an internal, physically isolated provisioning VLAN through:
+Drawbridge doesn't run a DHCP server and doesn't care which one you use.
+The only thing it needs from the network is DHCP Option 67 pointing the
+device at `http://<drawbridge-host>:8080/ztp.py` (see [dhcp.md](dhcp.md)).
 
-- Kea DHCP pre-authorisation gate (lease withheld until Drawbridge approves)
-- Serial number / client-id allowlisting
-- HTTPS script delivery with server certificate validation inside the script
-- SHA-256 hash verification of images and config payloads (planned — see [beta.md](../beta.md))
-- Provisioning VLAN isolation — devices can only reach the Drawbridge server
+It's meant for trusted networks such as a lab or a staging bench. It makes
+no attempt to authenticate devices or encrypt traffic; see
+[decisions.md](decisions.md) for why the earlier "hardened ZTP" design was
+dropped.
 
-Drawbridge is **not** an inventory management system. It is not the source
-of truth for "what devices does this org own" — it only needs to know about
-a device for the brief window between registration and provisioning. Serial
-numbers and MAC addresses are deliberately not retained long-term; see
-[database.md](database.md) ("Log Retention & Data Minimisation").
-
-## System Architecture
+## System
 
 ```
-Provisioning VLAN
-       │
-       ▼
-┌─────────────────────────────────────────────────────┐
-│  Ubuntu/Debian host (amd64/arm64, e.g. Raspberry Pi)│
-│                                                     │
-│  ┌─────────────────────┐                            │
-│  │  Kea DHCPv4         │  native systemd service,   │
-│  │  port 67 (UDP)      │  vanilla config - no       │
-│  │                     │  hooks, no host            │
-│  │                     │  reservations              │
-│  └─────────────────────┘                            │
-│  ┌─────────────────────┐                            │
-│  │  Kea Control Agent  │  operator diagnostics only │
-│  │  127.0.0.1:8081     │  (kea-shell) - Drawbridge  │
-│  └─────────────────────┘  never calls it            │
-│                                                     │
-│  ┌─────────────────────────────────────────────┐    │
-│  │  Drawbridge container (rootless Podman)     │    │
-│  │  image: localhost/drawbridge:latest         │    │
-│  │                                             │    │
-│  │  Flask app, port 8080 (DRAWBRIDGE_PORT)     │    │
-│  │  Devices phone home here directly           │    │
-│  │  (/api/provision-request)                   │    │
-│  │                                             │    │
-│  │  /app/data     (Database, certs)            │    │
-│  │  /app/files    (images/configs/scripts)     │    │
-│  └─────────────────────────────────────────────┘    │
-│                                                     │
-│  Host bind mounts:                                  │
-│    ~/.local/share/drawbridge/data/  -> /app/data/   │
-│    ~/.local/share/drawbridge/files/ -> /app/files/  │
-└─────────────────────────────────────────────────────┘
+Local network
+   │  DHCP (any server)            Option 67 → http://<host>:8080/ztp.py
+   │
+   ▼
+┌──────────────────────────────────────────────────────────────┐
+│  Host (any amd64/arm64 Linux with Podman, e.g. Raspberry Pi) │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │  Drawbridge container (rootless Podman)                │  │
+│  │                                                        │  │
+│  │  Gunicorn, 1 gevent worker                             │  │
+│  │   ├─ :8080  web UI (compiled Vue), admin API,          │  │
+│  │   │         /ztp.py, file downloads, device callbacks  │  │
+│  │   └─ :10514/udp  built-in syslog receiver              │  │
+│  │                                                        │  │
+│  │  /app/data   SQLite database (drawbridge.db)           │  │
+│  │  /app/files  images / configs / scripts                │  │
+│  └────────────────────────────────────────────────────────┘  │
+│                                                              │
+│  Published: 8080/tcp, 514/udp → 10514                        │
+│  Bind mounts: ~/.local/share/drawbridge/{data,files}         │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-## DHCP Flow
+One process does everything. gevent lets that single worker serve many
+devices and operators at once (it switches between requests whenever one
+is waiting on the network, e.g. while streaming an image), and having one
+process means one writer to the SQLite file and one owner of the syslog
+port. See [database.md](database.md).
 
-Kea runs no custom hooks and no host reservations. The allow/deny gate
-lives in the ZTP script itself, not at the DHCP layer (see
-[decisions.md](decisions.md) for why: a native Kea hook was built and
-found broken in a security-relevant way, and for this threat model — a
-physically isolated provisioning VLAN, not internet-facing — withholding
-the DHCP lease itself buys little real protection against a capable
-attacker anyway). Kea does use native client classification on Option 60
-(vendor-class-identifier) to admit only Cisco/Juniper-looking clients to
-the pool and hand each vendor its own DHCP options (see
-[kea.md](kea.md)) — Cisco and Juniper ZTP boot differently and need
-different options, which is what this is actually for, not access control.
-Only the Cisco path has real options configured for alpha; Juniper is
-admitted to the pool already but has no ZTP support built yet. Option 60
-is client-supplied and trivially spoofable regardless, so this is never a
-substitute for the script-level gate below.
+## Provisioning flow
 
-1. IOS XE device boots with no startup config, sends DHCPDISCOVER
-2. Kea leases an address from the dynamic pool to any client matching the
-   vendor-class filter and, for Cisco, returns Option 67 pointing at the
-   generic ZTP script — every matching Cisco device gets this, registered
-   or not
-3. Device fetches the ZTP script over HTTPS. Drawbridge terminates its own
-   TLS (self-signed by default — see [deployment.md](deployment.md) "TLS").
-   Server cert verification for subsequent device-initiated requests
-   (phone-home, completion callback) is real: on C9200CX, via an IOS XE
-   trustpoint imported by the script itself before its first HTTPS call
-   (Guestshell has no network stack of its own there); on other platforms,
-   directly in Python via `ssl.create_default_context(cadata=...)`. Whether
-   this very first script-delivery fetch itself validates the cert is
-   unconfirmed without lab hardware — see [decisions.md](decisions.md)
-   ("C9200CX network stack isolation" addendum). Payload hash verification
-   is still planned, not yet implemented (see [beta.md](../beta.md)).
-4. Script's first action: reads its own serial via `show version`, calls
-   `GET /api/provision-request?serial=...`
-5. Drawbridge checks the SQLite allowlist by serial — known → 200 + a
-   `ProvisioningSession` row is created; unknown → 404
-6. On 404 (or if Drawbridge is unreachable): script exits cleanly, no
-   further action — the device is left with its generic DHCP lease and
-   nothing else, no image/config/real script logic runs
-7. On 200: script proceeds with real provisioning (image/config download,
-   hash verification, config push — a later phase; see alpha.md step 5)
-8. Script reports completion by writing a JSON status file and issuing
-   `copy flash:status.json https://<drawbridge>/api/provision-complete` (IOS XE
-   `copy` sends a PUT — see [decisions.md](decisions.md) "C9200CX network stack isolation")
-9. Drawbridge writes a `ProvisioningLog` row (time, image, config file) and
-   deletes the `ProvisioningSession` row — the `Device` allowlist row
-   itself is **not** touched here; it persists until an operator explicitly
-   `DELETE`s it (which itself refuses while a session is still active —
-   that's what actually prevents concurrent/duplicate provisioning, not
-   anything DHCP-side)
+1. The device boots with no startup config and sends a DHCP request.
+2. Your DHCP server gives it an address and Option 67
+   `http://<host>:8080/ztp.py`.
+3. The device fetches `/ztp.py`. Drawbridge serves `scripts/ztp-base.py`
+   with the URL the device used filled in, so the script knows where to call
+   back without any hand-edited constant.
+4. The script points the device's syslog at Drawbridge (UDP 514), reads its
+   own serial from `show version`, and calls
+   `GET /api/v1/provision-request?serial=...`.
+5. Drawbridge looks the serial up:
+   - registered → `200` with that device's image/config/script;
+   - not registered, but defaults are set in Settings → `200` with the
+     defaults;
+   - otherwise → `404`, and the script exits without changing anything.
 
-## Repository Layout
+   On `200` a `ProvisioningSession` row records the device's IP, so its
+   syslog lines can be tagged with its serial.
+6. The script provisions the device (downloading from `/files/...`; the
+   current base script is still a stub that skips this step) and logs its
+   progress to `/api/v1/device-logs`.
+7. The script reports completion with `PUT /api/v1/provision-complete`.
+   Drawbridge writes a `ProvisioningLog` row and deletes the session. The
+   registered `Device` row stays until an operator deletes it, so a device
+   can be provisioned again. If a device stops contacting Drawbridge, its
+   session times out (see "Stuck sessions" below), or an operator can
+   cancel it from the Sessions view.
+8. The script removes the `logging host` line it added.
+
+## Stuck sessions
+
+Every contact from a device refreshes its session's `last_seen_at`:
+provision-request, device log lines (matched by serial), and file
+downloads and syslog messages (matched by source IP). A background
+greenlet (`drawbridge/session_reaper.py`, started next to the syslog
+receiver) checks every minute and ends any session that has been silent for
+longer than the **session timeout** (Settings, default 60 minutes, `0` =
+never). It logs a `provision_timed_out` entry. The registered device is
+kept, so it provisions again on its next boot. The default leaves room for
+the reboot during an image upgrade, when a device is quiet for several
+minutes.
+
+There's no ICMP ping: silence is measured from the device's own traffic,
+which works through NAT and firewalls that drop ping.
+
+On C9200CX, the Guestshell has no network stack of its own, so the script
+does all of its HTTP through IOS XE's `copy` command instead of Python's
+`urllib`. That's why the device-facing callbacks accept `PUT` and don't
+require a `Content-Type`.
+
+## Repository layout
 
 ```
 drawbridge/
-├── CLAUDE.md                  <- project index, links into docs/
 ├── README.md
-├── docs/                      <- detailed design docs (this file and siblings)
-├── Containerfile              <- builds localhost/drawbridge:latest (multi-stage: builds frontend/, then the Flask image)
-├── frontend/                  <- Vue 3 + Vite admin UI, baked into drawbridge/static at build time (see frontend.md)
-│   ├── package.json
-│   ├── vite.config.js
-│   ├── index.html
-│   └── src/
-│       ├── main.js
-│       └── App.vue
+├── docs/                      <- this file and the other design docs
+├── Containerfile              <- image: builds frontend/, then the Python app
+├── Containerfile.dev          <- dev image used by dev.sh (Python + Node + Playwright)
+├── dev.sh                     <- one-command dev session (Flask + Vite)
+├── install.sh                 <- installs podman, pulls the image, installs the Quadlet unit
 ├── quadlet/
-│   └── drawbridge.container   <- Podman Quadlet for the drawbridge user
-├── kea/
-│   ├── kea-dhcp4.conf         <- Kea DHCPv4 configuration (vanilla — no hook)
-│   └── kea-ctrl-agent.conf    <- Kea Control Agent (REST API, 127.0.0.1:8081; operator diagnostics only)
+│   └── drawbridge.container   <- Podman Quadlet unit
+├── frontend/                  <- Vue 3 + Vite UI, built into drawbridge/static (see frontend.md)
 ├── drawbridge/
-│   ├── __init__.py
-│   ├── main.py                <- Flask app factory and entry point
-│   ├── api/
-│   │   ├── leases.py          <- GET /api/provision-request (called by the ZTP script's phone-home step)
-│   │   ├── devices.py         <- CRUD for device allowlist
-│   │   ├── files.py           <- File management endpoints
-│   │   ├── auth.py            <- login/logout, current-user endpoints
-│   │   ├── users.py           <- admin CRUD for operator accounts
-│   │   └── settings.py        <- admin get/set of log-retention setting
-│   ├── db.py                  <- SQLAlchemy engine/session setup and init_db()
-│   ├── models.py              <- Device, ProvisioningLog, Setting, User SQLAlchemy models
-│   ├── auth.py                <- Flask-Login setup (LoginManager, user_loader,
-│   │                             password hashing); future home for the SAML
-│   │                             SP integration (see authentication.md)
-│   └── static/                <- built frontend output (generated, gitignored — see frontend.md)
+│   ├── main.py                <- Flask app factory, serves the built UI
+│   ├── gunicorn.conf.py       <- one gevent worker; starts the syslog receiver
+│   ├── syslog_receiver.py     <- gevent UDP syslog server
+│   ├── session_reaper.py      <- ends sessions whose device went silent
+│   ├── db.py                  <- SQLite engine, schema creation, admin bootstrap
+│   ├── models.py              <- SQLAlchemy models
+│   ├── queries.py             <- query helpers used by the API
+│   ├── auth.py                <- Flask-Login setup, password checks, rate limiter
+│   └── api/
+│       ├── ztp.py             <- GET /ztp.py (templated base script)
+│       ├── leases.py          <- provision-request / provision-complete
+│       ├── device_logs.py     <- device log feed
+│       ├── devices.py         <- device registry CRUD, active sessions
+│       ├── files.py           <- file upload / download
+│       ├── auth.py            <- login, logout, claim, password changes
+│       └── settings.py        <- users, provisioning log, retention, defaults
 ├── scripts/
-│   └── ztp-base.py            <- Base ZTP script served to IOS XE devices
-├── tests/
-│   ├── conftest.py
-│   ├── test_lease_api.py
-│   ├── test_devices_api.py
-│   ├── test_auth_api.py
-│   └── test_kea_client.py
-└── requirements.txt
+│   └── ztp-base.py            <- base ZTP script served at /ztp.py
+└── tests/
 ```

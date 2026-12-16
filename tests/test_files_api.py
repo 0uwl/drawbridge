@@ -244,9 +244,7 @@ def test_serve_config_is_accessible_with_active_session(app, client, logged_in_c
 
 
 def test_serve_script_is_accessible_without_auth_or_session(app, client, logged_in_client):
-    """No active_session fixture used here — this is the proof scripts stay
-    ungated (they're fetched via DHCP Option 67 before any serial is known,
-    see beta.md §7)."""
+    """Devices download files without credentials or a provisioning session."""
     content = b'import cli\ncli.execute("show version")'
     upload(logged_in_client, 'scripts', 'ztp.py', content)
     response = client.get(f'{BASE}/scripts/ztp.py')
@@ -258,11 +256,11 @@ def test_serve_script_is_accessible_without_auth_or_session(app, client, logged_
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
 ])
-def test_serve_returns_403_without_active_session(client, logged_in_client, route, filename):
+def test_serve_is_accessible_without_auth_or_session(client, logged_in_client, route, filename):
     upload(logged_in_client, route, filename)
     response = client.get(f'{BASE}/{route}/{filename}')
-    assert response.status_code == 403
-    assert response.get_json()['error'] == 'no_active_session'
+    assert response.status_code == 200
+    assert response.data == b'test content'
 
 
 def test_serve_returns_404_for_missing_script(client):

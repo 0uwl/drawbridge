@@ -63,7 +63,7 @@ def _register_admin_test_route(app):
 def _create_and_login(app, client, *, role):
     with app.app_context():
         session = get_session()
-        session.add(User(username=f'test-{role}', role=role, auth_source='local', password_hash=generate_password_hash(PASSWORD)))
+        session.add(User(username=f'test-{role}', role=role, password_hash=generate_password_hash(PASSWORD)))
         session.commit()
     client.post('/api/v1/auth/login', json={'username': f'test-{role}', 'password': PASSWORD})
 

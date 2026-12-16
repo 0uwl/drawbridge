@@ -4,6 +4,7 @@ import pytest
 
 from drawbridge import create_app
 from drawbridge.db import get_session
+from drawbridge.queries import set_setting
 from drawbridge.models import Device, ProvisioningLog, ProvisioningSession
 
 BASE = '/api/v1'
@@ -71,16 +72,15 @@ def test_provision_request_missing_serial_returns_422(client):
     assert response.get_json()['error'] == 'missing_parameter'
 
 
-def test_provision_request_rejects_mismatched_mac_on_repeat_call(client, app, device):
+def test_provision_request_repeat_call_with_new_mac_updates_session(client, app, device):
     client.get(f'{BASE}/provision-request', query_string={'serial': device.serial, 'mac': 'aa:aa:aa:aa:aa:aa'})
     response = client.get(f'{BASE}/provision-request', query_string={'serial': device.serial, 'mac': 'bb:bb:bb:bb:bb:bb'})
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
         session = get_session().get(ProvisioningSession, device.serial)
-        assert session.mac == 'aa:aa:aa:aa:aa:aa'
+        assert session.mac == 'bb:bb:bb:bb:bb:bb'
 
 
 def test_provision_request_matching_repeat_call_still_succeeds(client, app, device):
@@ -94,7 +94,7 @@ def test_provision_request_matching_repeat_call_still_succeeds(client, app, devi
         assert session.mac == 'aa:aa:aa:aa:aa:aa'
 
 
-def test_provision_request_rejects_mismatched_ip_on_repeat_call(client, app, device):
+def test_provision_request_repeat_call_from_new_ip_updates_session(client, app, device):
     client.get(
         f'{BASE}/provision-request', query_string={'serial': device.serial},
         environ_overrides={'REMOTE_ADDR': '10.0.0.5'},
@@ -104,12 +104,11 @@ def test_provision_request_rejects_mismatched_ip_on_repeat_call(client, app, dev
         environ_overrides={'REMOTE_ADDR': '10.0.0.9'},
     )
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
         session = get_session().get(ProvisioningSession, device.serial)
-        assert session.ip == '10.0.0.5'
+        assert session.ip == '10.0.0.9'
 
 
 def test_provision_request_allows_filling_in_mac_not_previously_provided(client, app, device):
@@ -176,17 +175,40 @@ def test_provision_complete_explicit_image_and_config_override_session_fallback(
         assert entry.config_file == 'reported.cfg'
 
 
-def test_provision_complete_rejects_mismatched_ip(client, app, active_session):
+def test_provision_complete_accepted_from_a_different_ip(client, app, active_session):
     response = client.put(
         f'{BASE}/provision-complete', json={'serial': active_session.serial},
         environ_overrides={'REMOTE_ADDR': '10.0.0.99'},
     )
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
-        assert get_session().get(ProvisioningSession, active_session.serial) is not None
+        assert get_session().get(ProvisioningSession, active_session.serial) is None
+
+
+def test_provision_request_unknown_serial_without_defaults_returns_404(client):
+    response = client.get(f'{BASE}/provision-request', query_string={'serial': 'UNKNOWN-0001'})
+
+    assert response.status_code == 404
+    assert response.get_json()['error'] == 'device_not_found'
+
+
+def test_provision_request_unknown_serial_gets_defaults(client, app):
+    with app.app_context():
+        session = get_session()
+        set_setting(session, 'default_image', 'cat9k.bin')
+        set_setting(session, 'default_config_file', 'base.cfg')
+        session.commit()
+
+    response = client.get(f'{BASE}/provision-request', query_string={'serial': 'UNKNOWN-0001'})
+
+    assert response.status_code == 200
+    payload = response.get_json()['payload']
+    assert payload == {'serial': 'UNKNOWN-0001', 'image': 'cat9k.bin', 'config_file': 'base.cfg', 'script': None}
+    with app.app_context():
+        ps = get_session().get(ProvisioningSession, 'UNKNOWN-0001')
+        assert ps.image == 'cat9k.bin'
 
 
 def test_provision_complete_unknown_serial_returns_404(client):

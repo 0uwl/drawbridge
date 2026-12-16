@@ -65,7 +65,6 @@ def test_create_user_returns_200_and_no_password_set(app, logged_in_admin_client
     with app.app_context():
         created = get_user_by_username(get_session(), 'new-operator')
         assert created.password_hash is None
-        assert created.auth_source == 'local'
         assert payload['claim_token'] == created.claim_token
         assert created.claim_token
 
@@ -172,11 +171,6 @@ def test_admin_reset_password_returns_404_when_not_found(logged_in_admin_client)
     assert response.status_code == 404
 
 
-def test_admin_reset_password_returns_400_for_saml_account(logged_in_admin_client, saml_user):
-    response = logged_in_admin_client.post(f'{BASE}/users/{saml_user.id}/reset-password')
-    assert response.status_code == 400
-
-
 def test_admin_reset_password_nulls_hash_and_issues_new_token(app, logged_in_admin_client, user):
     response = logged_in_admin_client.post(f'{BASE}/users/{user.id}/reset-password')
     assert response.status_code == 200
@@ -273,3 +267,45 @@ def test_put_log_retention_accepts_indefinite(app, logged_in_admin_client):
     assert response.status_code == 200
     with app.app_context():
         assert get_session().get(Setting, 'log_retention_days').value == 'indefinite'
+
+
+def _upload(client, route, filename):
+    import io
+    return client.post(f'/files/{route}', data={'file': (io.BytesIO(b'x'), filename)},
+                       content_type='multipart/form-data')
+
+
+def test_get_defaults_returns_nulls_when_unset(logged_in_client):
+    response = logged_in_client.get(f'{BASE}/settings/defaults')
+    assert response.status_code == 200
+    assert response.get_json()['payload'] == {'image': None, 'config_file': None, 'script': None}
+
+
+def test_put_defaults_requires_admin(logged_in_client):
+    response = logged_in_client.put(f'{BASE}/settings/defaults', json={'image': 'cat9k.bin'})
+    assert response.status_code == 403
+
+
+def test_put_defaults_sets_and_clears_values(logged_in_admin_client, client):
+    assert _upload(logged_in_admin_client, 'images', 'cat9k.bin').status_code == 201
+    assert _upload(logged_in_admin_client, 'configs', 'base.cfg').status_code == 201
+
+    response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'image': 'cat9k.bin', 'config_file': 'base.cfg'})
+    assert response.status_code == 200
+    assert response.get_json()['payload'] == {'image': 'cat9k.bin', 'config_file': 'base.cfg', 'script': None}
+
+    # An unregistered device now gets these defaults
+    response = client.get(f'{BASE}/provision-request', query_string={'serial': 'NEW-0001'})
+    assert response.status_code == 200
+    assert response.get_json()['payload']['image'] == 'cat9k.bin'
+
+    response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'image': '', 'config_file': None})
+    assert response.get_json()['payload'] == {'image': None, 'config_file': None, 'script': None}
+    response = client.get(f'{BASE}/provision-request', query_string={'serial': 'NEW-0002'})
+    assert response.status_code == 404
+
+
+def test_put_defaults_rejects_unknown_file(logged_in_admin_client):
+    response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'image': 'missing.bin'})
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'file_not_found'

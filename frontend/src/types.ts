@@ -36,6 +36,7 @@ export interface ProvisioningSession {
   // transitions exist, don't guess them now.
   state: string
   approved_at: string
+  last_seen_at: string
 }
 
 export interface ProvisioningLog {
@@ -73,7 +74,6 @@ export interface AuthUser {
   id: number
   username: string
   role: 'admin' | 'operator'
-  auth_source: 'local' | 'saml'
 }
 export interface AdminUser extends AuthUser {
   is_claimed: boolean
@@ -87,6 +87,13 @@ export type ClaimTokenResponse = AdminUser & { claim_token: string }
 
 // --- frontend-only unions ---
 export type FileType = 'image' | 'config' | 'script'
+
+// Image/config/script handed to a serial that isn't registered.
+export interface DefaultAssignment {
+  image: string | null
+  config_file: string | null
+  script: string | null
+}
 export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'canceled'
 
 // --- frontend-only composite shapes ---

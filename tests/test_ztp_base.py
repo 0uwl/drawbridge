@@ -1,4 +1,4 @@
-"""Self-check for scripts/ztp-base.py's phone-home gate and HTTPS transport
+"""Self-check for scripts/ztp-base.py's phone-home flow and HTTP transport
 dispatch. Loaded by file path (importlib) since the filename isn't a valid
 module name (hyphen) — it's a standalone script shipped to devices, not
 part of the drawbridge package.
@@ -75,31 +75,35 @@ def test_get_platform_without_cli_uses_test_env_fallback(ztp_base, monkeypatch):
     assert ztp_base.get_platform() == 'TEST-PLATFORM'
 
 
-def test_request_provisioning_uses_https_and_versioned_api_path(ztp_base):
+def test_untemplated_script_falls_back_to_local_url(ztp_base):
+    assert ztp_base.DRAWBRIDGE_URL == 'http://127.0.0.1:8080'
+    assert ztp_base.DRAWBRIDGE_HOST == '127.0.0.1'
+    assert ztp_base.SYSLOG_PORT == '514'
+
+
+def test_request_provisioning_uses_http_and_versioned_api_path(ztp_base):
     with patch('urllib.request.urlopen', _urlopen_returning({'success': True})) as urlopen:
         ztp_base.request_provisioning('TEST-SERIAL-0001', 'TEST-PLATFORM')
 
     called_url = urlopen.call_args[0][0]
-    assert called_url.startswith('https://{0}:{1}/api/v1/provision-request'.format(
-        ztp_base.DRAWBRIDGE_HOST, ztp_base.DRAWBRIDGE_PORT))
+    assert called_url.startswith(ztp_base.DRAWBRIDGE_URL + '/api/v1/provision-request')
+    assert called_url.startswith('http://')
 
 
-def test_report_status_uses_https_and_versioned_api_path(ztp_base):
+def test_report_status_uses_http_and_versioned_api_path(ztp_base):
     with patch('urllib.request.urlopen') as urlopen:
         ztp_base.report_status({'serial': 'TEST-SERIAL-0001'}, 'TEST-PLATFORM')
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/provision-complete'.format(
-        ztp_base.DRAWBRIDGE_HOST, ztp_base.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_base.DRAWBRIDGE_URL + '/api/v1/provision-complete'
 
 
-def test_log_to_server_uses_https_and_versioned_api_path(ztp_base):
+def test_log_to_server_uses_http_and_versioned_api_path(ztp_base):
     with patch('urllib.request.urlopen') as urlopen:
         ztp_base.log_to_server('TEST-SERIAL-0001', 'hello', 'TEST-PLATFORM')
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/device-logs'.format(
-        ztp_base.DRAWBRIDGE_HOST, ztp_base.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_base.DRAWBRIDGE_URL + '/api/v1/device-logs'
     body = json.loads(request_obj.data)
     assert body == {'serial': 'TEST-SERIAL-0001', 'message': 'hello'}
 
@@ -113,7 +117,7 @@ def test_main_calls_log_to_server_at_start_request_and_completion_when_approved(
     assert log_to_server.call_count == 3
     messages = [call.args[1] for call in log_to_server.call_args_list]
     assert messages[0] == 'provisioning started'
-    assert messages[1] == 'provision-request: approved'
+    assert messages[1] == 'provision-request: assigned'
     assert messages[2] == 'provisioning complete'
 
 
@@ -127,32 +131,45 @@ def test_main_calls_log_to_server_at_start_and_request_only_when_denied(ztp_base
     assert log_to_server.call_count == 2
     messages = [call.args[1] for call in log_to_server.call_args_list]
     assert messages[0] == 'provisioning started'
-    assert messages[1] == 'provision-request: denied/unreachable'
+    assert messages[1] == 'provision-request: nothing assigned/unreachable'
 
 
-def test_c9200cx_imports_trustpoint_before_copy(ztp_base, fake_cli, monkeypatch):
+def test_c9200cx_fetches_via_copy_over_http(ztp_base, fake_cli):
     fake_cli.platform = ztp_base.C9200CX_PLATFORM
-    # Simulates an operator who has actually filled in the hand-maintained
-    # constant — DRAWBRIDGE_CA_CERT_PEM defaults to None, which cli.execute()
-    # can't take a real command string from.
-    monkeypatch.setattr(ztp_base, 'DRAWBRIDGE_CA_CERT_PEM', 'FAKE-PEM-BODY')
 
-    # No /bootflash/provision-request.json in the test sandbox — falls
-    # through to the documented fail-closed None, same as a real denial.
+    # No /bootflash/provision-request.json in the test sandbox: treated as
+    # "nothing assigned", same as a 404.
     result = ztp_base.request_provisioning('TEST-SERIAL-0001', ztp_base.C9200CX_PLATFORM)
 
     assert result is None
-    trustpoint_call = next(i for i, c in enumerate(fake_cli.calls) if c.startswith('crypto pki trustpoint'))
-    copy_call = next(i for i, c in enumerate(fake_cli.calls) if c.startswith('copy https://'))
-    assert trustpoint_call < copy_call
+    assert any(c.startswith('copy http://') for c in fake_cli.calls)
+    assert not any(c.startswith('crypto pki') for c in fake_cli.calls)
 
 
-def test_other_platform_with_cli_verifies_via_cadata_not_copy(ztp_base, fake_cli):
+def test_other_platform_with_cli_uses_direct_http_not_copy(ztp_base, fake_cli):
     fake_cli.platform = 'OTHER-PLATFORM'
 
-    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})), \
-         patch('ssl.create_default_context') as create_default_context:
-        ztp_base.request_provisioning('TEST-SERIAL-0001', 'OTHER-PLATFORM')
+    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})) as urlopen:
+        result = ztp_base.request_provisioning('TEST-SERIAL-0001', 'OTHER-PLATFORM')
 
-    create_default_context.assert_called_once_with(cadata=ztp_base.DRAWBRIDGE_CA_CERT_PEM)
+    assert result == {'success': True}
+    assert urlopen.called
     assert not any(c.startswith('copy ') for c in fake_cli.calls)
+
+
+def test_main_points_syslog_at_drawbridge_and_removes_it_afterwards(ztp_base, fake_cli):
+    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})):
+        ztp_base.main()
+
+    configured = [call.args[0] for call in fake_cli.configure.call_args_list]
+    line = 'logging host 127.0.0.1 transport udp port 514'
+    assert configured[0] == [line, 'logging trap informational']
+    assert configured[-1] == ['no ' + line]
+
+
+def test_main_keeps_syslog_host_when_configured_to(ztp_base, fake_cli, monkeypatch):
+    monkeypatch.setattr(ztp_base, 'REMOVE_SYSLOG_HOST_WHEN_DONE', False)
+    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})):
+        ztp_base.main()
+
+    assert fake_cli.configure.call_count == 1

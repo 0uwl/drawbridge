@@ -45,7 +45,6 @@ def user(app):
         u = User(
             username='operator',
             role='operator',
-            auth_source='local',
             password_hash=generate_password_hash(PASSWORD),
         )
         session.add(u)
@@ -64,7 +63,6 @@ def admin_user(app):
         u = User(
             username='test-admin',
             role='admin',
-            auth_source='local',
             password_hash=generate_password_hash(PASSWORD),
         )
         session.add(u)
@@ -83,7 +81,6 @@ def unclaimed_user(app):
         u = User(
             username='new-operator',
             role='operator',
-            auth_source='local',
             password_hash=None,
             claim_token=CLAIM_TOKEN,
         )
@@ -102,7 +99,6 @@ def inactive_user(app):
         u = User(
             username='inactive-operator',
             role='operator',
-            auth_source='local',
             password_hash=generate_password_hash(PASSWORD),
             is_active=False,
         )
@@ -121,24 +117,8 @@ def must_reset_user(app):
         u = User(
             username='must-reset-operator',
             role='operator',
-            auth_source='local',
             password_hash=generate_password_hash(PASSWORD),
             must_reset_password=True,
-        )
-        session.add(u)
-        session.commit()
-    return u
-
-
-@pytest.fixture()
-def saml_user(app):
-    with app.app_context():
-        session = get_session()
-        u = User(
-            username='saml-operator',
-            role='operator',
-            auth_source='saml',
-            password_hash=None,
         )
         session.add(u)
         session.commit()

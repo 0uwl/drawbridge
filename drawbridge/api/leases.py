@@ -1,7 +1,10 @@
 from flask import Blueprint, request
 
 from drawbridge.db import get_session
-from drawbridge.queries import get_device, get_provisioning_session, create_provisioning_session, delete_provisioning_session, add_log_entry
+from drawbridge.queries import (
+    add_log_entry, create_provisioning_session, delete_provisioning_session, get_default_assignment, get_device,
+    get_provisioning_session,
+)
 from drawbridge.utils import error_response, success_response
 
 def create_blueprint():
@@ -9,40 +12,42 @@ def create_blueprint():
 
     @bp.get('/provision-request')
     def provision_request():
-        """Called by the ZTP script's phone-home step on boot (see
-        scripts/ztp-base.py) — a plain GET with query-string params, since
-        IOS XE's `copy` primitive (the only network I/O available from
-        Guestshell, see docs/decisions.md) can't attach a request body.
-        Open route, no auth decorator — same posture as /provision-complete
-        below: gated by the serial lookup itself, not by caller identity."""
+        """Called by the ZTP script on boot (see scripts/ztp-base.py) to ask
+        what this device should get. A plain GET with query-string params,
+        since IOS XE's `copy` primitive (the only network I/O available on
+        some platforms) can't attach a request body. Unauthenticated: a
+        device has no credentials at this point.
+
+        A registered serial gets its own assignment. An unregistered one
+        gets the defaults from Settings, or a 404 if none are set."""
         serial = request.args.get('serial')
         if not serial:
             return error_response('Request is missing required parameter serial', 'missing_parameter', code=422)
 
-        mac = request.args.get('mac')  # optional; pinned alongside ip on first call for this
-        # serial, compared (not overwritten) on repeats — see create_provisioning_session
+        mac = request.args.get('mac')
 
         session = get_session()
         device = get_device(session, serial)
 
-        if device is None:
-            return error_response(f'{serial} not found', 'device_not_found', code=404)
+        if device is not None:
+            assignment = device.as_dict()
+        else:
+            defaults = get_default_assignment(session)
+            if defaults is None:
+                return error_response(f'{serial} not found and no defaults are set', 'device_not_found', code=404)
+            assignment = {'serial': serial, **defaults}
 
-        ps = create_provisioning_session(
+        create_provisioning_session(
             session,
             serial=serial,
             mac=mac,
             ip=request.remote_addr,
-            image=device.image,
-            config_file=device.config_file,
+            image=assignment['image'],
+            config_file=assignment['config_file'],
         )
-        if ps is None:
-            return error_response(
-                f'{serial} is already pinned to a different mac/ip', 'session_mismatch', code=409, silent=True,
-            )
         session.commit()
 
-        return success_response(f'{serial} approved', payload=device.as_dict())
+        return success_response(f'{serial} assigned', payload=assignment)
 
     @bp.route('/provision-complete', methods=['PUT', 'POST'])
     def provision_complete():
@@ -64,17 +69,8 @@ def create_blueprint():
         if active is None:
             return error_response(f'{serial} is not in active provisioning', 'device_not_active', code=404)
 
-        if active.ip != request.remote_addr:
-            return error_response(
-                f'{serial} request does not match its active session', 'session_mismatch', code=409, silent=True,
-            )
-
-        # Falls back to the session's assigned image/config_file (set at
-        # approval time from the Device row — see provision_request above)
-        # when the device doesn't explicitly report its own. The alpha
-        # scripts/ztp-base.py stub never does, so without this the log
-        # would show blank image/config for every real completion despite
-        # the assignment being known.
+        # Falls back to the session's assigned image/config_file when the
+        # device doesn't report its own (the base script doesn't yet).
         image = data.get('image')
         if image is None:
             image = active.image
