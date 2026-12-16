@@ -252,7 +252,6 @@ def test_create_user_has_no_password_set(session):
     session.commit()
 
     assert user.password_hash is None
-    assert user.auth_source == 'local'
     assert user.role == 'operator'
 
 

@@ -89,7 +89,6 @@ async function submitChangePassword(): Promise<void> {
             <tr>
               <th>Username</th>
               <th>Role</th>
-              <th>Auth source</th>
               <th>Claimed</th>
               <th></th>
             </tr>
@@ -100,7 +99,6 @@ async function submitChangePassword(): Promise<void> {
               <td>
                 <span class="badge" :class="u.role === 'admin' ? 'badge-primary' : 'badge-ghost'">{{ u.role }}</span>
               </td>
-              <td>{{ u.auth_source }}</td>
               <td>{{ u.is_claimed ? 'yes' : 'no' }}</td>
               <td class="flex gap-2">
                 <button
@@ -110,7 +108,6 @@ async function submitChangePassword(): Promise<void> {
                   Make {{ u.role === 'admin' ? 'operator' : 'admin' }}
                 </button>
                 <button
-                  v-if="u.auth_source === 'local'"
                   class="btn btn-xs"
                   @click="users.resetPassword(u.id)"
                 >

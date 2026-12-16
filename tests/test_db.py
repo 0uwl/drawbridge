@@ -77,7 +77,6 @@ def test_init_db_bootstraps_exactly_one_admin_user(app):
 
         assert len(admins) == 1
         assert admins[0].role == 'admin'
-        assert admins[0].auth_source == 'local'
         assert admins[0].password_hash
 
 
@@ -282,3 +281,34 @@ def test_concurrent_first_run_bootstraps_exactly_once(tmp_path):
         session = get_session()
         assert session.query(User).filter_by(username='admin').count() == 1
         assert session.query(Setting).filter_by(key='log_retention_days').count() == 1
+
+
+def test_legacy_saml_columns_are_dropped_on_startup(tmp_path):
+    """A database created by an older Drawbridge still has the NOT NULL
+    users.auth_source column; startup must drop it so new users can be
+    created."""
+    import sqlite3
+
+    from drawbridge import create_app as _create_app
+    from drawbridge.queries import create_user
+
+    db_path = tmp_path / 'legacy.db'
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        'CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR UNIQUE NOT NULL, email VARCHAR, '
+        'password_hash VARCHAR, claim_token VARCHAR, role VARCHAR NOT NULL, auth_source VARCHAR NOT NULL, '
+        'saml_issuer VARCHAR, saml_subject VARCHAR, is_active BOOLEAN NOT NULL, '
+        'must_reset_password BOOLEAN NOT NULL, created_at VARCHAR NOT NULL, last_login_at VARCHAR)'
+    )
+    connection.commit()
+    connection.close()
+
+    app = _create_app({'TESTING': True, 'DATABASE_PATH': str(db_path), 'FILES_PATH': str(tmp_path / 'files')})
+
+    with app.app_context():
+        columns = {row[1] for row in get_session().execute(text('PRAGMA table_info(users)'))}
+        assert not {'auth_source', 'saml_issuer', 'saml_subject'} & columns
+
+        session = get_session()
+        create_user(session, username='new-operator', role='operator')
+        session.commit()

@@ -57,6 +57,7 @@ def _bootstrap_once(app, engine, session_factory):
         is_first_run = _is_first_run(engine, app.config['DATABASE_PATH'])
 
         Base.metadata.create_all(engine)
+        _drop_legacy_columns(engine)
 
         with session_factory() as session:
             _seed_log_retention(session, app)
@@ -166,6 +167,24 @@ def _is_first_run(engine, database_path: str) -> bool:
     return not inspect(engine).has_table('users')
 
 
+# Columns older Drawbridge versions created that the current models no
+# longer have. They're dropped on startup: auth_source was NOT NULL with no
+# default, so leaving it in place would break creating new users.
+_LEGACY_COLUMNS = {'users': ('auth_source', 'saml_issuer', 'saml_subject')}
+
+
+def _drop_legacy_columns(engine):
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in _LEGACY_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {c['name'] for c in inspector.get_columns(table)}
+            for column in columns:
+                if column in existing:
+                    connection.execute(text(f'ALTER TABLE {table} DROP COLUMN {column}'))
+
+
 def _seed_log_retention(session, app):
     if session.get(Setting, 'log_retention_days') is None:
         session.add(Setting(
@@ -235,7 +254,6 @@ def _bootstrap_admin(session, app):
     session.add(User(
         username=ADMIN_USERNAME,
         role='admin',
-        auth_source='local',
         password_hash=generate_password_hash(password, method='scrypt'),
         must_reset_password=must_reset,
     ))

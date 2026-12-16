@@ -108,9 +108,6 @@ def create_blueprint():
         if user is None:
             return error_response(f"User with ID {user_id} not found", 'user_not_found', code=404)
 
-        if user.auth_source != 'local':
-            return error_response('Only local accounts can be reset this way', 'invalid_request', code=400)
-
         clear_user_password(session, user)
         session.commit()
         return success_response(
@@ -159,7 +156,6 @@ def _user_dict(user) -> dict:
         'id': user.id,
         'username': user.username,
         'role': user.role,
-        'auth_source': user.auth_source,
         'is_claimed': user.password_hash is not None,
         'created_at': user.created_at,
         'last_login_at': user.last_login_at,

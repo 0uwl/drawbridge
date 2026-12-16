@@ -73,7 +73,6 @@ export interface AuthUser {
   id: number
   username: string
   role: 'admin' | 'operator'
-  auth_source: 'local' | 'saml'
 }
 export interface AdminUser extends AuthUser {
   is_claimed: boolean

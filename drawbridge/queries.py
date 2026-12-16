@@ -170,37 +170,7 @@ def create_user(session: Session, *, username: str, role: str) -> User:
     """Admin-created account: no password set yet — password_hash stays NULL
     until the user claims it via POST /api/auth/claim, using the claim_token
     generated here (see docs/authentication.md)."""
-    user = User(username=username, role=role, auth_source='local', claim_token=secrets.token_urlsafe(32))
-    session.add(user)
-    return user
-
-
-def get_or_create_saml_user(
-    session: Session, *, issuer: str, subject: str, attributes: dict | None = None, role: str = 'operator',
-) -> User:
-    """Upserts a User keyed on (saml_issuer, saml_subject) — the IdP-issued
-    identity, not username, since SAML accounts self-provision on first
-    assertion instead of being admin-created like local ones. New accounts
-    default to 'operator'; SAML carries no group-to-role mapping (out of
-    scope — see beta.md section 4, "generic SP side only")."""
-    user = session.scalar(select(User).where(User.saml_issuer == issuer, User.saml_subject == subject))
-    if user is not None:
-        return user
-
-    email = None
-    if attributes:
-        values = attributes.get('email') or attributes.get('emailAddress')
-        if values:
-            email = values[0]
-
-    user = User(
-        username=f'saml:{subject}',
-        email=email,
-        role=role,
-        auth_source='saml',
-        saml_issuer=issuer,
-        saml_subject=subject,
-    )
+    user = User(username=username, role=role, claim_token=secrets.token_urlsafe(32))
     session.add(user)
     return user
 

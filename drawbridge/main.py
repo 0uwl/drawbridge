@@ -21,7 +21,6 @@ DEFAULT_CONFIG_FILE = None
 DEFAULT_SCRIPT = None
 ADMIN_PASSWORD = None
 CREDENTIALS_DIRECTORY = None
-SAML_SETTINGS_PATH = '/app/data/saml'
 ZTP_SCRIPT_PATH = str(Path(__file__).resolve().parent.parent / 'scripts' / 'ztp-base.py')
 # Port devices send syslog to, as published on the host (the container
 # itself listens on SYSLOG_LISTEN_PORT; see quadlet/drawbridge.container).
@@ -53,7 +52,6 @@ def create_app(config_dict: dict = {}):
     app.config['ADMIN_PASSWORD'] = os.getenv('ADMIN_PASSWORD', ADMIN_PASSWORD)
     app.config['CREDENTIALS_DIRECTORY'] = os.getenv('CREDENTIALS_DIRECTORY', CREDENTIALS_DIRECTORY)
     app.config['SECRET_KEY'] = os.getenv('SECRET_KEY')  # no default — see check below
-    app.config['SAML_SETTINGS_PATH'] = os.getenv('SAML_SETTINGS_PATH', SAML_SETTINGS_PATH)
     app.config['ZTP_SCRIPT_PATH'] = os.getenv('ZTP_SCRIPT_PATH', ZTP_SCRIPT_PATH)
     app.config['SYSLOG_PORT'] = os.getenv('SYSLOG_PORT', SYSLOG_PORT)
 
@@ -98,13 +96,8 @@ def create_app(config_dict: dict = {}):
         return jsonify({'status': 'healthy'}), 200
 
     from drawbridge.api import auth
-    from drawbridge.saml import SamlAuthBackend
     app.register_blueprint(auth.create_blueprint(), url_prefix=f'{API_PREFIX}/auth')
     app.logger.debug("Registered Blueprint 'auth.py'")
-
-    saml_backend = SamlAuthBackend(app.config['SAML_SETTINGS_PATH'])
-    app.register_blueprint(auth.create_saml_blueprint(saml_backend), url_prefix='/saml')
-    app.logger.debug("Registered Blueprint 'saml'")
 
     from drawbridge.api import devices
     app.register_blueprint(devices.create_blueprint(), url_prefix=f'{API_PREFIX}/devices')

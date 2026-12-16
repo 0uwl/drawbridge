@@ -4,7 +4,6 @@ Flask-Limiter~=3.8
 SQLAlchemy~=2.0
 psycopg[binary]~=3.2
 requests~=2.32
-python3-saml~=1.16
 pytest
 gunicorn
 gevent

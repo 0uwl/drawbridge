@@ -162,12 +162,9 @@ class User(Base, UserMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(unique=True)
     email: Mapped[str | None]
-    password_hash: Mapped[str | None]   # null for SAML-only operators
+    password_hash: Mapped[str | None]   # null until the account is claimed
     claim_token: Mapped[str | None]     # single-use token gating POST /auth/claim, nulled once claimed
     role: Mapped[str]                   # 'admin' or 'operator'
-    auth_source: Mapped[str]            # 'local' or 'saml'
-    saml_issuer: Mapped[str | None]     # IdP entity ID, set once SAML lands
-    saml_subject: Mapped[str | None]    # IdP NameID, set once SAML lands
     is_active: Mapped[bool] = mapped_column(default=True)
     must_reset_password: Mapped[bool] = mapped_column(default=False)  # see docs/authentication.md
     created_at: Mapped[str] = mapped_column(default=utcnow_iso)
