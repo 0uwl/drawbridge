@@ -86,6 +86,13 @@ export type ClaimTokenResponse = AdminUser & { claim_token: string }
 
 // --- frontend-only unions ---
 export type FileType = 'image' | 'config' | 'script'
+
+// Image/config/script handed to a serial that isn't registered.
+export interface DefaultAssignment {
+  image: string | null
+  config_file: string | null
+  script: string | null
+}
 export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'canceled'
 
 // --- frontend-only composite shapes ---

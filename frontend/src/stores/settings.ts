@@ -1,10 +1,12 @@
 import { defineStore } from 'pinia'
 import client from '../api/client'
+import type { DefaultAssignment } from '../types'
 
 interface SettingsState {
   // Backend always round-trips a string ('30'-style, or the literal
   // 'indefinite') — never a number, frontend never coerces it either.
   logRetentionDays: string | null
+  defaults: DefaultAssignment
   loading: boolean
   error: string | null
 }
@@ -12,6 +14,7 @@ interface SettingsState {
 export const useSettingsStore = defineStore('settings', {
   state: (): SettingsState => ({
     logRetentionDays: null,
+    defaults: { image: null, config_file: null, script: null },
     loading: false,
     error: null,
   }),
@@ -39,6 +42,31 @@ export const useSettingsStore = defineStore('settings', {
           log_retention_days: value,
         })
         this.logRetentionDays = payload.log_retention_days
+        return true
+      } catch (err) {
+        this.error = (err as Error).message
+        return false
+      } finally {
+        this.loading = false
+      }
+    },
+
+    async fetchDefaults(): Promise<boolean> {
+      this.error = null
+      try {
+        this.defaults = await client.get<DefaultAssignment>('/settings/defaults')
+        return true
+      } catch (err) {
+        this.error = (err as Error).message
+        return false
+      }
+    },
+
+    async updateDefaults(value: DefaultAssignment): Promise<boolean> {
+      this.loading = true
+      this.error = null
+      try {
+        this.defaults = await client.put<DefaultAssignment>('/settings/defaults', value)
         return true
       } catch (err) {
         this.error = (err as Error).message

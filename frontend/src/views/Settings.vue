@@ -1,24 +1,41 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useAuthStore } from '../stores/auth'
+import { useFilesStore } from '../stores/files'
 import { useSettingsStore } from '../stores/settings'
 import { useUsersStore } from '../stores/users'
-import type { UserCreatePayload } from '../types'
+import type { DefaultAssignment, FileType, UserCreatePayload } from '../types'
 
 const auth = useAuthStore()
 const settings = useSettingsStore()
 const users = useUsersStore()
+const files = useFilesStore()
 
 const isAdmin = computed(() => auth.currentUser?.role === 'admin')
 
-onMounted(() => {
+onMounted(async () => {
   settings.fetchLogRetention()
+  files.list()
+  if (await settings.fetchDefaults()) Object.assign(defaultsInput, settings.defaults)
   if (isAdmin.value) users.list()
 })
 
 const retentionInput = ref('')
 async function saveRetention(): Promise<void> {
   await settings.updateLogRetention(retentionInput.value)
+}
+
+const defaultsInput = reactive<DefaultAssignment>({ image: null, config_file: null, script: null })
+const defaultFields: { key: keyof DefaultAssignment; label: string; type: FileType }[] = [
+  { key: 'image', label: 'Image', type: 'image' },
+  { key: 'config_file', label: 'Config', type: 'config' },
+  { key: 'script', label: 'Script', type: 'script' },
+]
+function filesOfType(type: FileType): string[] {
+  return files.items.filter((f) => f.file_type === type).map((f) => f.filename)
+}
+async function saveDefaults(): Promise<void> {
+  await settings.updateDefaults({ ...defaultsInput })
 }
 
 const newUser = reactive<UserCreatePayload>({ username: '', role: 'operator' })
@@ -73,6 +90,23 @@ async function submitChangePassword(): Promise<void> {
         <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
       </form>
       <p class="text-sm text-base-content/60 mt-2">Current value: {{ settings.logRetentionDays ?? 'unset' }}</p>
+    </section>
+
+    <section>
+      <h2 class="text-2xl font-bold mb-4">Defaults for Unregistered Devices</h2>
+      <p class="text-sm text-base-content/60 mb-4">
+        A device whose serial isn't registered gets these. With none set, it gets nothing.
+      </p>
+      <form @submit.prevent="saveDefaults" class="flex flex-wrap items-end gap-3">
+        <label v-for="field in defaultFields" :key="field.key" class="form-control">
+          <span class="label-text">{{ field.label }}</span>
+          <select v-model="defaultsInput[field.key]" class="select select-bordered" :disabled="!isAdmin">
+            <option :value="null">None</option>
+            <option v-for="name in filesOfType(field.type)" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </label>
+        <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
+      </form>
     </section>
 
     <section v-if="isAdmin">
