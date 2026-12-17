@@ -31,15 +31,15 @@ def fake_cli(monkeypatch):
     formats. `execute(...)` and `configurep(...)` record every command on
     `.calls` and return '' by default — a test that wants a fatal CLI
     failure overrides `.side_effect` directly (e.g.
-    `fake_cli.execute.side_effect = fake_cli.CLIError('boom')`)."""
+    `fake_cli.execute.side_effect = fake_cli.IOSPCLIError('boom')`)."""
     module = MagicMock()
     module.calls = []
     module.serial = 'TEST-SERIAL-0001'
     module.platform = 'OTHER-PLATFORM'
     # A real Exception subclass, not a MagicMock attribute — `except
-    # cli.CLIError:` requires a real BaseException subclass to even be
+    # cli.IOSPCLIError:` requires a real BaseException subclass to even be
     # syntactically valid once an exception is actually raised.
-    module.CLIError = type('CLIError', (Exception,), {})
+    module.IOSPCLIError = type('IOSPCLIError', (Exception,), {})
 
     def execute(command):
         module.calls.append(command)
@@ -134,9 +134,9 @@ def test_get_device_info_parses_show_version_output(ztp_script_mock, fake_cli):
 
 
 def test_get_device_info_raises_cli_error_when_cli_call_fails(ztp_script_mock, fake_cli):
-    fake_cli.cli.side_effect = fake_cli.CLIError('device unreachable')
+    fake_cli.cli.side_effect = fake_cli.IOSPCLIError('device unreachable')
 
-    with pytest.raises(fake_cli.CLIError):
+    with pytest.raises(fake_cli.IOSPCLIError):
         ztp_script_mock._get_device_info()
 
 
@@ -229,7 +229,7 @@ def test_main_calls_log_to_server_at_start_request_and_completion_when_approved(
     messages = [call.args[0] for call in log_to_server.call_args_list]
     assert messages[0] == 'Provisioning started. Requesting permission from Drawbridge'
     assert messages[1] == 'Provision request: approved'
-    assert messages[2] == 'Reported device facts to Drawbridge'
+    assert messages[2] == 'Reporting device facts to Drawbridge'
     assert messages[3] == 'Provisioning complete'
 
 
@@ -344,17 +344,15 @@ def test_main_skips_image_and_config_when_payload_omits_them(ztp_script_mock):
     apply_config.assert_not_called()
 
 
-def test_install_image_fetches_to_flash_then_activates(ztp_script_mock, fake_cli):
+def test_install_image_fetches_to_flash_without_installing(ztp_script_mock, fake_cli):
     _set_device(ztp_script_mock, model=ztp_script_mock.C9200CX_PLATFORM)
     with patch.object(ztp_script_mock, 'report_new_state'), \
          patch.object(ztp_script_mock, 'log_to_server'):
         ztp_script_mock._install_image('cat9k-17.9.1.bin')
 
     fetch_call = next(c for c in fake_cli.calls if c.startswith('copy http://'))
-    install_call = next(c for c in fake_cli.calls if c.startswith('install add'))
     assert 'files/images/cat9k-17.9.1.bin' in fetch_call
-    assert fake_cli.calls.index(fetch_call) < fake_cli.calls.index(install_call)
-    assert 'cat9k-17.9.1.bin' in install_call
+    assert not any(c.startswith('install ') for c in fake_cli.calls)  # disabled until the EEM script exists
     assert 'cat9k-17.9.1.bin' in ztp_script_mock._fetched_flash_files
 
 
@@ -378,7 +376,7 @@ def test_main_reports_failure_on_fatal_cli_error_during_provisioning(ztp_script_
     decision = {'success': True, 'payload': {'image': 'cat9k-17.9.1.bin'}}
     with patch('urllib.request.urlopen', _urlopen_returning(decision)), \
          patch.object(ztp_script_mock, 'report_device_facts'), \
-         patch.object(ztp_script_mock, '_install_image', side_effect=fake_cli.CLIError('flash full')), \
+         patch.object(ztp_script_mock, '_install_image', side_effect=fake_cli.IOSPCLIError('flash full')), \
          patch.object(ztp_script_mock, 'report_complete') as report_complete:
         ztp_script_mock.main()  # must not raise - caught and handled
 
@@ -392,7 +390,7 @@ def test_main_still_wipes_device_on_fatal_cli_error(ztp_script_mock, fake_cli):
     decision = {'success': True, 'payload': {'image': 'cat9k-17.9.1.bin'}}
     with patch('urllib.request.urlopen', _urlopen_returning(decision)), \
          patch.object(ztp_script_mock, 'report_device_facts'), \
-         patch.object(ztp_script_mock, '_install_image', side_effect=fake_cli.CLIError('flash full')), \
+         patch.object(ztp_script_mock, '_install_image', side_effect=fake_cli.IOSPCLIError('flash full')), \
          patch.object(ztp_script_mock, 'report_complete'), \
          patch.object(ztp_script_mock, 'wipe_device') as wipe_device:
         ztp_script_mock.main()
@@ -433,7 +431,7 @@ def test_main_calls_wipe_device_when_no_serial_could_be_parsed(ztp_script_mock, 
 # wipe_device()
 
 def test_wipe_device_is_a_noop_when_device_was_never_set(ztp_script_mock):
-    with patch('os.remove') as remove:
+    with patch('os.path.isfile', return_value=True), patch('os.remove') as remove:
         ztp_script_mock.wipe_device()
 
     remove.assert_not_called()
@@ -441,7 +439,7 @@ def test_wipe_device_is_a_noop_when_device_was_never_set(ztp_script_mock):
 
 def test_wipe_device_removes_known_bootflash_files(ztp_script_mock):
     _set_device(ztp_script_mock, model='OTHER-PLATFORM')
-    with patch('os.remove') as remove:
+    with patch('os.path.isfile', return_value=True), patch('os.remove') as remove:
         ztp_script_mock.wipe_device()
 
     removed = {call.args[0] for call in remove.call_args_list}
@@ -454,7 +452,7 @@ def test_wipe_device_removes_known_bootflash_files(ztp_script_mock):
 def test_wipe_device_removes_fetched_flash_files(ztp_script_mock):
     _set_device(ztp_script_mock, model='OTHER-PLATFORM')
     ztp_script_mock._fetched_flash_files.append('cat9k-17.9.1.bin')
-    with patch('os.remove') as remove:
+    with patch('os.path.isfile', return_value=True), patch('os.remove') as remove:
         ztp_script_mock.wipe_device()
 
     removed = {call.args[0] for call in remove.call_args_list}
@@ -463,7 +461,15 @@ def test_wipe_device_removes_fetched_flash_files(ztp_script_mock):
 
 def test_wipe_device_survives_individual_removal_failures(ztp_script_mock):
     _set_device(ztp_script_mock, model='OTHER-PLATFORM')
-    with patch('os.remove', side_effect=OSError('not found')) as remove:
+    with patch('os.path.isfile', return_value=True), patch('os.remove', side_effect=OSError('not found')) as remove:
         ztp_script_mock.wipe_device()  # must not raise
 
     assert remove.call_count > 1  # kept going after the first failure
+
+
+def test_wipe_device_skips_files_that_were_never_written(ztp_script_mock):
+    _set_device(ztp_script_mock)
+    with patch('os.path.isfile', return_value=False), patch('os.remove') as remove:
+        ztp_script_mock.wipe_device()
+
+    remove.assert_not_called()

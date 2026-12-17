@@ -5,8 +5,9 @@ Drawbridge serves this file at GET /ztp.py with DRAWBRIDGE_URL and
 SYSLOG_PORT filled in from the URL the device used to fetch it, so DHCP
 Option 67 is the only place the Drawbridge address has to be configured.
 
-Asks Drawbridge what this device should get, installs the assigned image
-and config, and reports back. Not yet tested on real hardware, and file
+Asks Drawbridge what this device should get, downloads the assigned image
+(installing it is disabled for now), applies the config, and reports back.
+Not yet tested end to end on real hardware, and file
 hashes aren't verified - see docs/decisions.md.
 
 Runs only on a real IOS XE device (Guestshell) - `cli` is assumed
@@ -25,10 +26,6 @@ import sys
 
 import logging
 
-# Guestshell's cli module raises cli.CLIError on a failed cli()/execute()/
-# configurep() call, per Cisco's own Guestshell Python API docs - assumed
-# uniform across all three, unverified without real hardware (see
-# docs/decisions.md).
 import cli # type: ignore
 
 # Filled in by Drawbridge when it serves this script (see
@@ -236,12 +233,7 @@ def _put_json(url, payload, filename):
 
 
 def report_new_state(state):
-    """Reports new provisioning state to Drawbridge - applied directly to
-    the active ProvisioningSession, skipping the syslog pattern-matching
-    Drawbridge otherwise runs incoming messages through (see
-    drawbridge/device_events.py and docs/api.md's PUT /device-logs
-    contract). `message` is still required by that endpoint's body shape
-    even though `state` is what actually matters here.
+    """Reports new provisioning state to Drawbridge.
 
     Args:
         state (str): One of drawbridge.models.PROVISIONING_STATES
@@ -262,15 +254,10 @@ def report_complete(payload):
 
 
 def report_device_facts():
-    """Reports the device's own facts (model, version, mac, ip - see
-    Device.to_dict()) to Drawbridge so they can be recorded on the active
-    ProvisioningSession row (see docs/decisions.md, "Facts-first
-    provisioning"). Only meaningful once a session exists, so this is called
-    from main() after request_provisioning() has already approved the
-    device - never before. Same _put_json transport as report_complete/
-    log_to_server: on C9200CX, Guestshell can't attach a request body to a
-    direct call, so the payload is written to flash and delivered via IOS
-    XE's own 'copy' primitive issuing the PUT; other platforms PUT directly.
+    """Reports the device's own facts (model, version, mac, ip) to Drawbridge
+    so they can be recorded on the active ProvisioningSession row. Only
+    meaningful once a session exists, so this is called from main() after
+    request_provisioning() has already approved the device.
     """
     url = f'{DRAWBRIDGE_BASE_URL}/provision-request/facts'
     _put_json(url, DEVICE.to_dict(), FACTS_FILENAME)
@@ -287,9 +274,6 @@ def log_to_server(message):
         LOGGER.warning(f'Could not send log line to Drawbridge: {e}')
 
 
-# Flash filenames fetched this run - wipe_device() removes exactly these,
-# never a wildcard directory clean, so a failed/partial run can't delete
-# something it didn't itself put there.
 _fetched_flash_files = []
 
 
@@ -310,19 +294,16 @@ def _fetch_to_flash(remote_dir, filename):
 
 
 def _install_image(filename):
-    """Fetches the assigned image and starts the upgrade.
-
-    Unverified without real hardware (see docs/decisions.md): the exact
-    `install add`/`activate`/`commit` sequence, and whether it reboots the
-    device on its own or needs an explicit follow-up command.
-    """
+    """Fetches the assigned image. Installing it is disabled until it's done
+    through an EEM script."""
     report_new_state('downloading')
     log_to_server(f'Fetching image {filename}')
     _fetch_to_flash('images', filename)
 
     report_new_state('updating_software')
     log_to_server(f'Installing image {filename}')
-    cli.execute(f'install add file flash:{filename} activate commit')
+    # TODO: Configure EEM script for installing image
+    # cli.execute(f'install add file flash:{filename} activate commit')
 
 
 def _apply_config(filename):
@@ -358,15 +339,19 @@ def wipe_device():
         *_fetched_flash_files,
     ):
         try:
-            os.remove(f'/bootflash/guest-share/{filename}')
+            if os.path.isfile(f'/bootflash/guest-share/{filename}'):
+                os.remove(f'/bootflash/guest-share/{filename}')
         except OSError as e:
-            print(f'wipe_device: could not remove {filename}: {e}')
+            LOGGER.error(f'wipe_device: could not remove {filename}: {e}')
 
     if REMOVE_SYSLOG_HOST_WHEN_DONE:
         try:
             configure_syslog(False)
-        except cli.CLIError as e:
-            print(f'wipe_device: could not remove syslog host: {e}')
+        except cli.IOSPCLIError as e:
+            LOGGER.error(f'wipe_device: could not remove syslog host: {e}')
+
+    # TODO: Wipe configuration with an EEM script
+    # TODO: Reload device with an EEM script
 
 
 def main():
@@ -374,7 +359,7 @@ def main():
 
     try:
         model, serial, version, ip, mac = _get_device_info()
-    except cli.CLIError as e:
+    except cli.IOSPCLIError as e:
         # Nothing set up yet to log to (LOGGER/DEVICE don't exist) - this is
         # as fatal and as early as a failure can get.
         print(f'Fatal CLI error while reading device info: {e}')
@@ -398,8 +383,8 @@ def main():
         if decision is None or not approved:
             return  # denied or unreachable - exit cleanly, no completion callback
 
+        log_to_server('Reporting device facts to Drawbridge')
         report_device_facts()
-        log_to_server('Reported device facts to Drawbridge')
 
         assigned = decision.get('payload') or {}
         if assigned.get('image'):
@@ -411,7 +396,7 @@ def main():
         report_complete(payload)
         log_to_server('Provisioning complete')
 
-    except cli.CLIError as e:
+    except cli.IOSPCLIError as e:
         # Catches any fatal CLI failure from this point on (syslog
         # setup, image install, config apply, ...) - log the exact error
         # and still try to tell Drawbridge this run failed, rather than
@@ -430,8 +415,7 @@ def main():
             log_to_server(f'Failed to report failure to Drawbridge: {report_err}')
 
     finally:
-        # Always runs last, regardless of outcome - see wipe_device()'s
-        # own docstring.
+        # Always runs last, regardless of outcome
         wipe_device()
 
 

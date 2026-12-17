@@ -71,10 +71,10 @@ port. See [database.md](database.md).
    The response names an image only if the device isn't already on the
    desired version. On `200` a `ProvisioningSession` row records the device's IP, so its
    syslog lines can be tagged with its serial.
-6. The script reports its model and version, downloads and installs the
-   image if there is one, applies the config, and logs its progress and
-   state to `/api/v1/device-logs`. The install steps haven't been tested on
-   real hardware yet.
+6. The script reports its model and version, downloads the image
+   if there is one, applies the config, and logs its progress and state to
+   `/api/v1/device-logs`. Installing the image is disabled for now: it will
+   be done through an EEM script, which isn't written yet.
 7. The script reports completion with `PUT /api/v1/provision-complete`.
    Drawbridge writes a `ProvisioningLog` row and deletes the session. The
    registered `Device` row stays until an operator deletes it, so a device
