@@ -30,3 +30,8 @@ BASE_URL=http://localhost:5173 node tests/browser-integration/browser-check.js
 `/login`, submits the wrong password, and asserts the `.alert-error` DaisyUI
 alert actually appears with non-empty text instead of the page silently
 reloading. Prints `PASS`/`FAIL` and exits non-zero on failure.
+
+`devices-check.js` runs the same way. It mocks the API, so it needs only the
+Vite dev server and changes no data. It checks the Devices page's status
+column and adding several serials at once. Set `CHROMIUM_PATH` to use a
+Chromium that Playwright didn't install itself.

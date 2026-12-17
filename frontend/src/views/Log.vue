@@ -2,6 +2,7 @@
 import { onMounted } from 'vue'
 import { useLogStore } from '../stores/log'
 import { formatTimestamp } from '../utils/format'
+import { eventBadgeClass } from '../utils/provisioningStates'
 
 const log = useLogStore()
 onMounted(() => log.fetchLog())
@@ -33,11 +34,7 @@ onMounted(() => log.fetchLog())
             <td>
               <span
                 class="badge"
-                :class="{
-                  'badge-success': e.event === 'provision_complete',
-                  'badge-warning': e.event === 'provision_canceled' || e.event === 'provision_timed_out',
-                  'badge-error': !['provision_complete', 'provision_canceled', 'provision_timed_out'].includes(e.event),
-                }"
+                :class="eventBadgeClass(e.event)"
               >
                 {{ e.event }}
               </span>

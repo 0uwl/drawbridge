@@ -35,7 +35,7 @@ engine and needs no extra process, supervisor or container.
 TCP syslog isn't supported. UDP is what the script configures and what
 every IOS XE release supports.
 
-## Provisioning state
+## Provisioning state (multi-vendor)
 
 `drawbridge/device_events.py` maps known message texts to a session state
 (`updating_software`, `rebooting`, `error`), for both syslog and script
