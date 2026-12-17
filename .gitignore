@@ -219,7 +219,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-CLAUDE.md
 
 # Node / frontend (frontend/)
 frontend/node_modules/

@@ -22,13 +22,15 @@ class Device(Base):
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
 
-    serial: Mapped[str] = mapped_column(primary_key=True)
+    serial: Mapped[str] = mapped_column(primary_key=True)  # '*' is the wildcard entry
     mac: Mapped[str | None]
     description: Mapped[str | None]
     # Desired software version, e.g. '17.9.1'. Resolved to an image filename
     # at /api/v1/provision-request time via a ZTPFile lookup (version ->
     # image is 1:1, enforced at upload) rather than storing a filename
     # directly here — see docs/decisions.md, "Version-based image mapping".
+    # version and config_file fall back to the default_version and
+    # default_config_file settings when the device is created without them.
     version: Mapped[str | None]
     config_file: Mapped[str | None]
     added_at: Mapped[str] = mapped_column(default=utcnow_iso)
@@ -61,8 +63,8 @@ class ProvisioningSession(Base):
     serial: Mapped[str] = mapped_column(primary_key=True)
     mac: Mapped[str | None]
     ip: Mapped[str | None]
-    image: Mapped[str | None]        # copied from the Device row's assignment at approval time
-    config_file: Mapped[str | None]  # copied from the Device row's assignment at approval time
+    image: Mapped[str | None]        # the assignment handed out (device's own, wildcard or defaults)
+    config_file: Mapped[str | None]  # same
     # Self-reported by the ZTP script via PUT /provision-request/facts, once
     # its own network I/O is available (unlike the initial GET
     # /provision-request, which is limited to query-string params - see
@@ -101,7 +103,7 @@ class ProvisioningLog(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     serial: Mapped[str]
-    event: Mapped[str]               # 'provision_complete', 'provision_failed'
+    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled', 'provision_timed_out'
     image: Mapped[str | None]
     config_file: Mapped[str | None]
     ip: Mapped[str | None]
@@ -146,8 +148,9 @@ class DeviceLogEntry(Base):
 
 
 class Setting(Base):
-    """Small admin-configurable key/value store. First row of interest:
-    key='log_retention_days', value='30' (or 'indefinite')."""
+    """Small admin-configurable key/value store: log_retention_days
+    ('30' or 'indefinite'), session_timeout_minutes, and default_version /
+    default_config_file, the assignment for unregistered serials."""
     __tablename__ = 'settings'
 
     key: Mapped[str] = mapped_column(primary_key=True)
@@ -157,6 +160,10 @@ class Setting(Base):
 
 
 class ZTPFile(Base):
+    """Metadata record for every file managed by Drawbridge. The file itself
+    lives on disk under FILES_PATH/<type>/; this row tracks its type, size
+    and SHA-256 so the UI can show them. Composite PK on (file_type,
+    filename) — the same filename may exist under different types."""
     __tablename__ = 'ztp_files'
 
     file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config'

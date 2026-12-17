@@ -1,5 +1,6 @@
 // Session states are produced by drawbridge/device_events.py (Cisco today,
-// Juniper planned — see docs/logging.md, "Multi-vendor") and aren't a
+// Juniper planned — see docs/logging.md, "Provisioning state
+// (multi-vendor)") and aren't a
 // closed set from the frontend's perspective: new vendor states can appear
 // without a matching frontend release. Stays a plain Record with a `??`
 // fallback, not an exhaustive union — deliberately different from

@@ -39,7 +39,8 @@ export interface ProvisioningSession {
   version: string | null
   // Written by drawbridge/queries.py at session creation ('lease_approved')
   // and updated by drawbridge/device_events.py as vendor-specific syslog
-  // triggers match (see docs/logging.md, "Multi-vendor"). Stays a loose
+  // triggers match (see docs/logging.md, "Provisioning state
+  // (multi-vendor)"). Stays a loose
   // string, not a literal union of PROVISIONING_STATES: new vendor states
   // can appear without a matching frontend release, and
   // utils/provisioningStates.ts's `??` fallback already renders any

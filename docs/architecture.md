@@ -111,6 +111,7 @@ require a `Content-Type`.
 ```
 drawbridge/
 ├── README.md
+├── AGENTS.md                  <- map of the repo for coding agents (CLAUDE.md imports it)
 ├── docs/                      <- this file and the other design docs
 ├── Containerfile              <- image: builds frontend/, then the Python app
 ├── Containerfile.dev          <- dev image used by dev.sh (Python + Node + Playwright)
