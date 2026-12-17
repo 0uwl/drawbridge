@@ -54,7 +54,7 @@ currently fails outright against `typescript@7` with
 ## Styling
 
 The UI is styled with **Tailwind CSS v4** and **DaisyUI v5** components
-(`table`, `btn`, `modal`, `navbar`, `alert`, `badge`, `form-control`, etc.).
+(`table`, `btn`, `modal`, `navbar`, `alert`, `badge`, etc.).
 Setup uses Tailwind v4's CSS-first configuration — no `tailwind.config.js`
 or `postcss.config.js`:
 
@@ -64,6 +64,33 @@ or `postcss.config.js`:
   @import "tailwindcss";
   @plugin "daisyui";
   ```
+
+DaisyUI v5 dropped several v4 classes without an error, so `form-control`,
+`label-text`, `input-bordered`, `select-bordered`, `tabs-boxed` and `hover`
+(on table rows) do nothing. Use `flex flex-col` labels, `tabs-box` and
+`row-hover`.
+
+## Dialogs
+
+Use `components/AppDialog.vue` for new dialogs. It opens with `showModal()`,
+so the browser moves focus in, blocks the page behind, closes on Escape and
+returns focus. The `:open` attribute does none of that; some older dialogs
+outside the Devices page still use it. Put a form's error inside its dialog,
+because the dialog covers the page.
+
+## Device status
+
+The Devices page derives each status in `utils/provisioningStates.ts`: the
+active session's state if there is one, otherwise the newest provisioning log
+entry. "No run recorded" also covers runs already purged by log retention.
+A completed run reads "Config applied", not "Provisioned", because installing
+images is disabled (see [architecture.md](architecture.md)).
+
+## Saving and polling
+
+A store that is polled keeps save state (`saving`, `saveError`) apart from
+the state `list()` resets (`loading`, `error`). Otherwise the next poll
+erases a save's error.
 
 ## API access
 
