@@ -1,7 +1,6 @@
-"""Self-check for scripts/ztp_script.py's phone-home gate, HTTPS transport
-dispatch, image/config install, cleanup, and C9200CX trustpoint setup.
-Loaded by file path (importlib) since the filename isn't a valid module name
-(hyphen) — it's a standalone script shipped to devices, not part of the
+"""Self-check for scripts/ztp_script.py's phone-home flow, HTTP transport
+dispatch, image/config install and cleanup. Loaded by file path (importlib) since
+it's a standalone script shipped to devices, not part of the
 drawbridge package.
 
 scripts/ztp_script.py assumes `cli` is always importable (real Guestshell
@@ -14,8 +13,8 @@ general request/response contract exercised via tests/ztp_mock.py's
 import importlib.util
 import json
 import logging
-import logging.handlers
 import sys
+import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -161,48 +160,44 @@ def test_main_does_not_report_completion_when_denied(ztp_script_mock):
     report_complete.assert_not_called()
 
 
-def test_request_provisioning_uses_https_and_versioned_api_path(ztp_script_mock):
+def test_request_provisioning_uses_http_and_versioned_api_path(ztp_script_mock):
     _set_device(ztp_script_mock)
     with patch('urllib.request.urlopen', _urlopen_returning({'success': True})) as urlopen:
         ztp_script_mock.request_provisioning()
 
     called_url = urlopen.call_args[0][0]
-    assert called_url.startswith('https://{0}:{1}/api/v1/provision-request'.format(
-        ztp_script_mock.DRAWBRIDGE_HOST, ztp_script_mock.DRAWBRIDGE_PORT))
+    assert called_url.startswith(ztp_script_mock.DRAWBRIDGE_URL + '/api/v1/provision-request')
     assert 'serial=TEST-SERIAL-0001' in called_url
     assert 'version=17.9.1' in called_url
 
 
-def test_report_complete_uses_https_and_versioned_api_path(ztp_script_mock):
+def test_report_complete_uses_http_and_versioned_api_path(ztp_script_mock):
     _set_device(ztp_script_mock)
     with patch('urllib.request.urlopen') as urlopen:
         ztp_script_mock.report_complete({'serial': 'TEST-SERIAL-0001'})
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/provision-complete'.format(
-        ztp_script_mock.DRAWBRIDGE_HOST, ztp_script_mock.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_script_mock.DRAWBRIDGE_URL + '/api/v1/provision-complete'
 
 
-def test_report_device_facts_uses_https_and_versioned_api_path(ztp_script_mock):
+def test_report_device_facts_uses_http_and_versioned_api_path(ztp_script_mock):
     _set_device(ztp_script_mock)
     with patch('urllib.request.urlopen') as urlopen:
         ztp_script_mock.report_device_facts()
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/provision-request/facts'.format(
-        ztp_script_mock.DRAWBRIDGE_HOST, ztp_script_mock.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_script_mock.DRAWBRIDGE_URL + '/api/v1/provision-request/facts'
     body = json.loads(request_obj.data)
     assert body == ztp_script_mock.DEVICE.to_dict()
 
 
-def test_log_to_server_uses_https_and_versioned_api_path(ztp_script_mock):
+def test_log_to_server_uses_http_and_versioned_api_path(ztp_script_mock):
     _set_device(ztp_script_mock, serial='TEST-SERIAL-0001')
     with patch('urllib.request.urlopen') as urlopen:
         ztp_script_mock.log_to_server('hello')
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/device-logs'.format(
-        ztp_script_mock.DRAWBRIDGE_HOST, ztp_script_mock.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_script_mock.DRAWBRIDGE_URL + '/api/v1/device-logs'
     body = json.loads(request_obj.data)
     assert body == {'serial': 'TEST-SERIAL-0001', 'message': 'hello'}
 
@@ -216,8 +211,7 @@ def test_report_new_state_sends_serial_message_and_state(ztp_script_mock):
         ztp_script_mock.report_new_state('downloading')
 
     request_obj = urlopen.call_args[0][0]
-    assert request_obj.full_url == 'https://{0}:{1}/api/v1/device-logs'.format(
-        ztp_script_mock.DRAWBRIDGE_HOST, ztp_script_mock.DRAWBRIDGE_PORT)
+    assert request_obj.full_url == ztp_script_mock.DRAWBRIDGE_URL + '/api/v1/device-logs'
     body = json.loads(request_obj.data)
     assert body['serial'] == 'TEST-SERIAL-0001'
     assert body['state'] == 'downloading'
@@ -270,15 +264,40 @@ def test_main_calls_log_to_server_at_start_and_request_only_when_denied(ztp_scri
     assert messages[1] == 'Provision request: denied/unreachable'
 
 
-def test_other_platform_with_cli_verifies_via_cadata_not_copy(ztp_script_mock, fake_cli):
-    _set_device(ztp_script_mock, model='OTHER-PLATFORM')
+def test_untemplated_script_falls_back_to_local_url(ztp_script_mock):
+    assert ztp_script_mock.DRAWBRIDGE_URL == 'http://127.0.0.1:8080'
+    assert ztp_script_mock.DRAWBRIDGE_HOST == '127.0.0.1'
+    assert ztp_script_mock.SYSLOG_PORT == '514'
 
-    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})), \
-         patch('ssl.create_default_context') as create_default_context:
-        ztp_script_mock.request_provisioning()
 
-    create_default_context.assert_called_once_with(cadata=ztp_script_mock.DRAWBRIDGE_CA_CERT_PEM)
-    assert not any(c.startswith('copy ') for c in fake_cli.calls)
+def test_request_provisioning_on_c9200cx_uses_copy(ztp_script_mock, fake_cli):
+    """No /bootflash/ in the test sandbox, so this falls through to the
+    documented fail-closed None, same as a real denial."""
+    _set_device(ztp_script_mock, model=ztp_script_mock.C9200CX_PLATFORM)
+    with patch.object(ztp_script_mock, 'log_to_server'):
+        assert ztp_script_mock.request_provisioning() is None
+
+    assert any(c.startswith('copy http://') for c in fake_cli.calls)
+
+
+def test_request_provisioning_returns_none_when_unreachable(ztp_script_mock):
+    _set_device(ztp_script_mock)
+    with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('refused')):
+        assert ztp_script_mock.request_provisioning() is None
+
+
+def test_log_to_server_never_raises(ztp_script_mock):
+    _set_device(ztp_script_mock)
+    with patch('urllib.request.urlopen', side_effect=OSError('refused')):
+        ztp_script_mock.log_to_server('hello')
+
+
+def test_main_points_syslog_at_drawbridge_then_removes_it(ztp_script_mock, fake_cli):
+    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})):
+        ztp_script_mock.main()
+
+    line = 'logging host 127.0.0.1 transport udp port 514'
+    assert fake_cli.calls.index(line) < fake_cli.calls.index('no ' + line)
 
 
 # Image/config install — see docs/decisions.md, "Version-based image
@@ -331,7 +350,7 @@ def test_install_image_fetches_to_flash_then_activates(ztp_script_mock, fake_cli
          patch.object(ztp_script_mock, 'log_to_server'):
         ztp_script_mock._install_image('cat9k-17.9.1.bin')
 
-    fetch_call = next(c for c in fake_cli.calls if c.startswith('copy https://'))
+    fetch_call = next(c for c in fake_cli.calls if c.startswith('copy http://'))
     install_call = next(c for c in fake_cli.calls if c.startswith('install add'))
     assert 'files/images/cat9k-17.9.1.bin' in fetch_call
     assert fake_cli.calls.index(fetch_call) < fake_cli.calls.index(install_call)
@@ -345,7 +364,7 @@ def test_apply_config_fetches_to_flash_then_copies_to_running_config(ztp_script_
          patch.object(ztp_script_mock, 'log_to_server'):
         ztp_script_mock._apply_config('spine.cfg')
 
-    fetch_call = next(c for c in fake_cli.calls if c.startswith('copy https://'))
+    fetch_call = next(c for c in fake_cli.calls if c.startswith('copy http://'))
     apply_call = next(c for c in fake_cli.calls if 'running-config' in c)
     assert 'files/configs/spine.cfg' in fetch_call
     assert fake_cli.calls.index(fetch_call) < fake_cli.calls.index(apply_call)
@@ -448,149 +467,3 @@ def test_wipe_device_survives_individual_removal_failures(ztp_script_mock):
         ztp_script_mock.wipe_device()  # must not raise
 
     assert remove.call_count > 1  # kept going after the first failure
-
-
-def test_wipe_device_reverts_trustpoint_for_c9200cx(ztp_script_mock, fake_cli):
-    _set_device(ztp_script_mock, model=ztp_script_mock.C9200CX_PLATFORM)
-    with patch('os.remove'):
-        ztp_script_mock.wipe_device()
-
-    assert any('no crypto pki trustpoint' in c for c in fake_cli.calls)
-
-
-def test_wipe_device_does_not_touch_trustpoint_for_other_platforms(ztp_script_mock, fake_cli):
-    _set_device(ztp_script_mock, model='OTHER-PLATFORM')
-    with patch('os.remove'):
-        ztp_script_mock.wipe_device()
-
-    assert not any('crypto pki' in c for c in fake_cli.calls)
-
-
-# C9200CX trustpoint setup
-
-# A real (if throwaway) cert — _pem_to_ios_cert_chain_block() base64-decodes
-# it for real, so this needs valid PEM/base64, not just a placeholder string
-# (regression: an earlier version of this test used 'FAKE-PEM-BODY', which
-# stopped working the moment the cert content was actually decoded instead
-# of just relayed as a literal string to `crypto pki authenticate`'s
-# terminal-paste prompt — see _ensure_c9200cx_trustpoint()'s docstring for
-# why that whole approach was replaced).
-_FAKE_CA_CERT_PEM = """-----BEGIN CERTIFICATE-----
-MIIBODCB66ADAgECAhR46MvnVcLerfN9Cg1RkBTaDZxwbjAFBgMrZXAwEjEQMA4G
-A1UEAwwHdGVzdC1jYTAeFw0yNjA3MjgwOTU2MDRaFw0yNjA3MjkwOTU2MDRaMBIx
-EDAOBgNVBAMMB3Rlc3QtY2EwKjAFBgMrZXADIQCq4tNuv3UK58fQX9KkXkQ/Catb
-a2VCuluIWotDFc9QCaNTMFEwHQYDVR0OBBYEFCkHCgopqvCz7les/FtqYxiEIZED
-MB8GA1UdIwQYMBaAFCkHCgopqvCz7les/FtqYxiEIZEDMA8GA1UdEwEB/wQFMAMB
-Af8wBQYDK2VwA0EAn9RZYwZNQdhb9Hyu2jOjos/R/A+HLxiCoq6Idgls0v+tIXsE
-XvraTZDSRjRK0XTlSxTXMyIM7VDz2NWrXz+GDg==
------END CERTIFICATE-----"""
-
-
-def test_ensure_c9200cx_trustpoint_installs_the_configured_cert(ztp_script_mock, fake_cli, monkeypatch):
-    monkeypatch.setattr(ztp_script_mock, 'DRAWBRIDGE_CA_CERT_PEM', _FAKE_CA_CERT_PEM)
-
-    ztp_script_mock._ensure_c9200cx_trustpoint()
-
-    trustpoint_call = next(c for c in fake_cli.calls if c.startswith('crypto pki trustpoint'))
-    cert_chain_call = next(c for c in fake_cli.calls if c.startswith('crypto pki certificate chain'))
-    secure_trustpoint_call = next(c for c in fake_cli.calls if c.startswith('ip http client secure-trustpoint'))
-    assert (
-        fake_cli.calls.index(trustpoint_call)
-        < fake_cli.calls.index(cert_chain_call)
-        < fake_cli.calls.index(secure_trustpoint_call)
-    )
-
-    # No crypto pki authenticate at all — see _ensure_c9200cx_trustpoint()'s
-    # docstring for why (its interactive fingerprint-accept prompt can
-    # never be answered through cli.configurep()'s blocking call model).
-    # The cert is installed directly as its own `crypto pki certificate
-    # chain` config block instead.
-    assert not any('crypto pki authenticate' in c for c in fake_cli.calls)
-    assert 'crypto pki certificate chain DRAWBRIDGE-CA' in cert_chain_call
-    assert 'certificate ca 01' in cert_chain_call
-    assert 'quit' in cert_chain_call
-
-
-def test_ensure_c9200cx_trustpoint_cert_chain_block_round_trips_the_der(ztp_script_mock):
-    import base64
-
-    block = ztp_script_mock._pem_to_ios_cert_chain_block(_FAKE_CA_CERT_PEM)
-
-    der_from_block = bytes.fromhex(''.join(line.strip() for line in block.splitlines()))
-
-    body = ''.join(line for line in _FAKE_CA_CERT_PEM.strip().splitlines() if not line.startswith('-----'))
-    der_from_pem = base64.b64decode(body)
-
-    assert der_from_block == der_from_pem
-
-
-def test_request_provisioning_on_c9200cx_does_not_set_up_its_own_trustpoint(ztp_script_mock, fake_cli):
-    """Regression: _ensure_c9200cx_trustpoint() used to run inside
-    request_provisioning() (and _put_json()) on every single call — it's
-    main()'s job now, once, before any network call. request_provisioning()
-    called on its own must not redo it.
-    """
-    _set_device(ztp_script_mock, model=ztp_script_mock.C9200CX_PLATFORM)
-
-    # No /bootflash/provision-request.json in the test sandbox - falls
-    # through to the documented fail-closed None, same as a real denial.
-    # log_to_server() itself is mocked out: on this OSError path it writes
-    # DEVICE.is_c9200cx's own /bootflash/guest-share/ file too, which this
-    # test sandbox doesn't have either — same posture as
-    # test_main_sets_up_trustpoint_exactly_once_for_c9200cx above.
-    with patch.object(ztp_script_mock, 'log_to_server'):
-        result = ztp_script_mock.request_provisioning()
-
-    assert result is None
-    assert not any(c.startswith('crypto pki') for c in fake_cli.calls)
-    assert any(c.startswith('copy https://') for c in fake_cli.calls)
-
-
-def test_main_sets_up_trustpoint_exactly_once_for_c9200cx(ztp_script_mock, fake_cli):
-    """The actual bug this fixes: a full main() run makes several calls
-    (log_to_server x2-3, request_provisioning, maybe report_complete), each
-    of which used to re-run the whole trustpoint import. It must run
-    exactly once for the whole run instead. main()'s collaborators are
-    mocked out here (not exercised for real — that's covered by the other
-    tests above) specifically to isolate main()'s own orchestration of
-    _ensure_c9200cx_trustpoint from request_provisioning/_put_json's
-    C9200CX branches, which need a real /bootflash/ filesystem this test
-    sandbox doesn't have.
-    """
-    fake_cli.platform = ztp_script_mock.C9200CX_PLATFORM
-
-    with patch.object(ztp_script_mock, '_ensure_c9200cx_trustpoint') as trustpoint, \
-         patch.object(ztp_script_mock, 'log_to_server'), \
-         patch.object(ztp_script_mock, 'request_provisioning', return_value={'success': True}), \
-         patch.object(ztp_script_mock, 'report_device_facts'), \
-         patch.object(ztp_script_mock, 'report_complete'), \
-         patch.object(ztp_script_mock, 'wipe_device'):
-        ztp_script_mock.main()
-
-    trustpoint.assert_called_once()
-
-
-def test_main_sets_up_trustpoint_before_any_other_call_for_c9200cx(ztp_script_mock, fake_cli):
-    fake_cli.platform = ztp_script_mock.C9200CX_PLATFORM
-    call_order = []
-
-    with patch.object(ztp_script_mock, '_ensure_c9200cx_trustpoint', side_effect=lambda: call_order.append('trustpoint')), \
-         patch.object(ztp_script_mock, 'log_to_server', side_effect=lambda *a, **k: call_order.append('log_to_server')), \
-         patch.object(ztp_script_mock, 'request_provisioning',
-                      side_effect=lambda *a, **k: call_order.append('request_provisioning') or {'success': True}), \
-         patch.object(ztp_script_mock, 'report_device_facts', side_effect=lambda *a, **k: call_order.append('report_device_facts')), \
-         patch.object(ztp_script_mock, 'report_complete', side_effect=lambda *a, **k: call_order.append('report_complete')), \
-         patch.object(ztp_script_mock, 'wipe_device'):
-        ztp_script_mock.main()
-
-    assert call_order[0] == 'trustpoint'
-    assert len(call_order) > 1  # sanity: main() did go on to call the rest
-
-
-def test_main_does_not_set_up_trustpoint_for_other_platforms(ztp_script_mock, fake_cli):
-    fake_cli.platform = 'OTHER-PLATFORM'
-
-    with patch('urllib.request.urlopen', _urlopen_returning({'success': True})):
-        ztp_script_mock.main()
-
-    assert not any(c.startswith('crypto pki') for c in fake_cli.calls)

@@ -1,146 +1,107 @@
-# Pod member — see quadlet/drawbridge.pod for the pod-level settings
-# shared with drawbridge-rsyslog.container/drawbridge-bootstrap.container/
-# drawbridge-nginx.container (PublishPort=, UserNS=) and for install/
-# host-prep instructions.
+# Reference Quadlet unit for Drawbridge.
+#
+# install.sh installs this automatically (and backs up an edited copy
+# before replacing it). To install by hand instead, rootless as the user
+# that will run the container:
+#   cp quadlet/drawbridge.container ~/.config/containers/systemd/drawbridge.container
+#   # fill in SECRET_KEY (and ADMIN_PASSWORD or LoadCredential=) below
+#   mkdir -p ~/.local/share/drawbridge/{data,files}
+#   systemctl --user daemon-reload
+#   systemctl --user start drawbridge
+#
+# Then point DHCP Option 67 at http://<this-host>:8080/ztp.py on whichever
+# DHCP server you run (see docs/dhcp.md).
 #
 # Full description of every variable below: docs/deployment.md
 # ("Environment Variables").
 
 [Unit]
 Description=Drawbridge ZTP server
+After=network-online.target
+Wants=network-online.target
 
 [Container]
 Image=ghcr.io/0uwl/drawbridge:latest
 ContainerName=drawbridge
-Pod=drawbridge.pod
+
+# Required for the bind mounts below to be writable. The image runs as
+# fixed UID 1000 (drawbridge), and keep-id maps that to the invoking host
+# user, whatever their real host UID is.
+UserNS=keep-id:uid=1000,gid=1000
+
+# Web UI, API, /ztp.py and file downloads, all plain HTTP.
+PublishPort=8080:8080
+
+# Device syslog. The built-in receiver listens on unprivileged 10514
+# inside the container (the image never runs as root); Podman publishes
+# the standard port 514 to it.
+PublishPort=514:10514/udp
 
 # --- Required ---
-# /app/data holds the SQLite DB (unless DATABASE_PATH below points
-# at Postgres) and the auto-generated TLS cert/key under data/tls/.
-# /app/files holds uploaded images/configs served to devices.
-# %h expands to the invoking user's home directory. If this is changed,
-# remember to change the ownership of that directory to the invoking user.
-# :Z relabels for SELinux hosts; harmless if
-# SELinux is disabled.
+# /app/data holds the SQLite database, /app/files the uploaded
+# images/configs. %h is the invoking user's home directory. :Z
+# relabels for SELinux hosts and is harmless elsewhere.
 Volume=%h/.local/share/drawbridge/data:/app/data:Z
 Volume=%h/.local/share/drawbridge/files:/app/files:Z
 
 # --- Required ---
-# Flask/Flask-Login session-signing key. No default — the app refuses to
-# start without it (drawbridge/main.py). Generate once and keep it stable
-# across restarts: rotating it invalidates every live session.
+# Session-signing key. No default: the app refuses to start without it.
+# Generate once and keep it stable; rotating it logs everyone out.
 #   openssl rand -hex 32
 Environment=SECRET_KEY=CHANGE_ME_use_openssl_rand_hex_32
 
-# --- Optional---
-# The port this whole deployment is reached on — what devices/admins
-# actually dial. Only directly controls Gunicorn's own bind when
-# TLS_DISABLED is set below; otherwise Gunicorn always binds a fixed,
-# internal-only port (drawbridge-nginx terminates TLS and proxies to it —
-# see v0-3-2.md), and this value is just what drawbridge-nginx.container's
-# nginx conf and drawbridge.pod's PublishPort= need to agree on by hand if
-# ever changed from the default.
+# --- Optional ---
+# Port Gunicorn binds inside the container. Change the right side of the
+# first PublishPort= above to match.
 #Environment=DRAWBRIDGE_PORT=8080
 
-# Gunicorn worker count. Ignored (forced to 1) whenever DATABASE_PATH
-# resolves to SQLite, the default — only meaningful with Postgres.
-#Environment=WORKERS=4
+# Syslog port inside the container (0 turns the receiver off). Change the
+# right side of the UDP PublishPort= above to match.
+#Environment=SYSLOG_LISTEN_PORT=10514
 
-# App logger verbosity: TRACE/DEBUG/INFO/WARNING/ERROR. TRACE logs every
-# successful API response (list/read included) with the acting user + IP —
-# noisy, off by default.
+# Syslog port the ZTP script tells devices to use, i.e. the left side of
+# the UDP PublishPort= above.
+#Environment=SYSLOG_PORT=514
+
+# App log verbosity: TRACE/DEBUG/INFO/WARNING/ERROR.
 #Environment=LOG_LEVEL=INFO
 
-# --- Optional ---
-# SQLite file path by default. Set to a full SQLAlchemy URL
-# (postgresql+psycopg://user:pass@host/db) to use PostgreSQL instead —
-# see docs/database.md.
+# SQLite database file. Keep it under /app/data so it persists.
 #Environment=DATABASE_PATH=/app/data/drawbridge.db
 
-# Per-connection `PRAGMA busy_timeout`, SQLite only.
+# Per-connection SQLite `PRAGMA busy_timeout`.
 #Environment=SQLITE_BUSY_TIMEOUT_MS=1000
 
-# --- Optional ---
-# Root directory for managed files inside the container. Only change this
-# alongside the matching Volume= mount above.
+# Root directory for managed files. Only change this together with the
+# matching Volume= above.
 #Environment=FILES_PATH=/app/files
 
 # --- Optional ---
-# Each only applies once, on first boot with an empty database. Change the
-# live value later via the Settings UI / PUT /api/settings/* instead.
-
+# Each only applies on first boot with an empty database. Change the live
+# value later in the Settings UI instead.
 #Environment=LOG_RETENTION_DAYS=30
-#Environment=DEFAULT_IMAGE=
+#Environment=SESSION_TIMEOUT_MINUTES=60
+#Environment=DEFAULT_VERSION=
 #Environment=DEFAULT_CONFIG_FILE=
-#Environment=DEFAULT_SCRIPT=
 
 # --- Optional ---
-# If neither of these is set, a random password is generated and printed to
-# stdout once on first run.
+# If neither this nor LoadCredential= under [Service] is set, a random
+# admin password is generated and printed to the container log once.
 
-# Sets the initial admin password directly instead of a random one. Forces
-# a password reset on first login. Has to sit here in plaintext for the
-# container to read it on every restart — prefer LoadCredential= below
-# where possible.
+# Sets the initial admin password directly. Forces a password reset on
+# first login, since it sits here in plaintext.
 #Environment=ADMIN_PASSWORD=
 
-# Preferred alternative: load the bootstrap password as a systemd
-# credential instead of plaintext Environment=. Podman forwards loaded
-# credentials into the container and sets CREDENTIALS_DIRECTORY
-# automatically on recent versions — confirm against the Podman version in
-# use (see docs/deployment.md). Unlike ADMIN_PASSWORD, this does NOT force
-# a reset on first login.
-#LoadCredential=admin_password:/path/to/admin-password-secret
-
-# --- Optional ---
-# Drawbridge terminates its own TLS (via drawbridge-nginx, not Gunicorn
-# directly — see v0-3-2.md) and self-signs a cert/key at these paths on
-# first run if nothing exists there yet. Both default under /app/data, so
-# they persist via the Volume= above with no extra mount — only override
-# if you want to supply your own cert from elsewhere on the host, or mount
-# it separately. drawbridge-nginx.container bind-mounts this same
-# directory read-only and reads whatever ends up here, self-signed or not.
-#Environment=TLS_CERT_PATH=/app/data/tls/cert.pem
-#Environment=TLS_KEY_PATH=/app/data/tls/key.pem
-
-# Comma-separated IPs/hostnames that devices reach this deployment on
-# (e.g. 192.168.100.1), added to the self-signed cert's SAN alongside the
-# always-present 127.0.0.1/localhost. Without an entry matching the address
-# in `copy https://<address>:8080/...`, IOS XE's HTTPS client fails
-# hostname verification even with the CA correctly trusted via
-# scripts/ztp_script.py's trustpoint import — see docs/deployment.md,
-# "TLS". install.sh best-effort fills this in, on a fresh install, from
-# the same interface detection it uses to seed ztp_script.py's
-# DRAWBRIDGE_HOST; only takes effect on cert generation, so also delete
-# data/tls/cert.pem and key.pem if the cert already existed before this
-# was set.
-#Environment=TLS_SAN_IPS=
-
-# Skips TLS entirely and serves plain HTTP directly on DRAWBRIDGE_PORT —
-# either local development, or a supported production mode for an
-# operator bringing their own reverse proxy instead of drawbridge-nginx
-# (see docs/deployment.md, "TLS"). If you set this for the latter, also
-# `systemctl --user disable --now drawbridge-nginx.service` — it has
-# nothing to terminate TLS for anymore and would otherwise sit there
-# doing nothing useful.
-#Environment=TLS_DISABLED=1
-
-# Matches the Containerfile's runtime expectations (docs/deployment.md,
-# "Container"): app only ever writes under /app/data, /app/files, /tmp,
-# /run, and $HOME. The last of those is Gunicorn's own control-socket
-# feature (~/.gunicorn/gunicorn.ctl by default, unconfigured — see
-# gunicorn.conf.py) — without it, startup fails with "Read-only file
-# system" (non-fatal — the actual HTTP(S) listener isn't affected — but
-# real, caught by an actual ReadOnly=true pod run, not just podman build).
-# mode=1777 is required, not optional: a bare Tmpfs= mount here inherits
-# /home/drawbridge's existing image mode (0700, root-owned, from useradd
-# --create-home) rather than tmpfs's own usual 1777 default the way a
-# not-already-existing path like /tmp gets — without an explicit mode,
-# gunicorn (UID 1000) still can't write into its own tmpfs'd home dir.
+# The app only ever writes under /app/data, /app/files and /tmp.
 ReadOnly=true
 Tmpfs=/tmp
-Tmpfs=/run
-Tmpfs=/home/drawbridge:mode=1777
 
 [Service]
 Restart=on-failure
+
+# Alternative to ADMIN_PASSWORD: load the initial password as a systemd
+# credential. Does not force a reset on first login. See docs/deployment.md.
+#LoadCredential=admin_password:/path/to/admin-password-secret
+
+[Install]
+WantedBy=default.target

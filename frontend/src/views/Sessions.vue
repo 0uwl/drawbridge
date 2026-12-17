@@ -41,6 +41,7 @@ async function confirmCancel(): Promise<void> {
             <th>Config</th>
             <th>State</th>
             <th>Approved</th>
+            <th>Last seen</th>
             <th></th>
           </tr>
         </thead>
@@ -58,19 +59,13 @@ async function confirmCancel(): Promise<void> {
             <td>{{ s.config_file ?? '—' }}</td>
             <td><span class="badge" :class="stateBadgeClass(s.state)">{{ formatStateLabel(s.state) }}</span></td>
             <td :title="s.approved_at">{{ formatTimestamp(s.approved_at) }}</td>
+            <td :title="s.last_seen_at">{{ formatTimestamp(s.last_seen_at) }}</td>
             <td>
-              <button
-                v-if="s.stale"
-                class="btn btn-error btn-xs"
-                :title="`Last seen ${formatTimestamp(s.last_seen_at)}`"
-                @click.stop="pendingCancel = s.serial"
-              >
-                Cancel
-              </button>
+              <button class="btn btn-ghost btn-xs" @click.stop="pendingCancel = s.serial">Cancel</button>
             </td>
           </tr>
           <tr v-if="sessions.items.length === 0">
-            <td colspan="8" class="text-center text-base-content/60">No active provisioning sessions</td>
+            <td colspan="9" class="text-center text-base-content/60">No active provisioning sessions</td>
           </tr>
         </tbody>
       </table>
@@ -81,9 +76,9 @@ async function confirmCancel(): Promise<void> {
       <div class="modal-box">
         <h3 class="font-bold text-lg">Cancel session?</h3>
         <p class="py-4">
-          This cancels the stuck provisioning session for
-          <span class="font-mono">{{ pendingCancel }}</span> and records it as cancelled in the provisioning log.
-          This cannot be undone.
+          This cancels the provisioning session for
+          <span class="font-mono">{{ pendingCancel }}</span> and records it as canceled in the provisioning log.
+          Use this when the device will never report back. This cannot be undone.
         </p>
         <div class="modal-action">
           <button class="btn" @click="pendingCancel = null">Keep waiting</button>

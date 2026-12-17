@@ -11,11 +11,11 @@ from drawbridge.db import get_session
 from drawbridge.queries import (
     add_file,
     delete_file,
-    find_active_session_by_ip,
     get_file,
     get_file_by_version,
     list_devices_by_version,
     list_files,
+    touch_session_by_ip,
     update_file_hash,
 )
 from drawbridge.utils import allowed_file, error_response, is_valid_sha256, parse_version_from_filename, success_response
@@ -51,19 +51,13 @@ def _handle_list(file_type: str):
 
 
 def _handle_serve(file_type: str, filename: str):
-    """Unauthenticated — devices fetch files over HTTP during ZTP. Requires
-    the caller's IP to match an active ProvisioningSession (beta.md §7). The
-    ZTP script itself is not served this way — it's fetched via DHCP Option
-    67 from the separate drawbridge-bootstrap container before any
-    serial/session exists (see docs/decisions.md, "HTTPS cert trust on
-    C9200CX")."""
+    """Unauthenticated: devices fetch files over HTTP during ZTP, like
+    from any TFTP/HTTP ZTP server."""
     db_session = get_session()
-    if find_active_session_by_ip(db_session, request.remote_addr) is None:
-        return error_response(
-            'No active provisioning session for this request', 'no_active_session', code=403, silent=True,
-        )
     if get_file(db_session, file_type, filename) is None:
         return error_response(f'{filename} not found', 'file_not_found', code=404)
+    touch_session_by_ip(db_session, request.remote_addr)
+    db_session.commit()
     return send_from_directory(_type_dir(file_type), filename)
 
 

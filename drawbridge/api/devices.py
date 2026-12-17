@@ -4,13 +4,13 @@ from flask import Blueprint, request
 from flask_login import current_user, login_required
 
 from drawbridge.db import get_session
-from drawbridge.models import SESSION_STALE_AFTER_MINUTES
 from drawbridge.queries import (
     add_device,
     add_log_entry,
     delete_device,
     delete_device_logs_by_serial,
     delete_provisioning_session,
+    expire_stale_sessions,
     get_device,
     get_file_by_version,
     get_provisioning_session,
@@ -131,45 +131,46 @@ def create_blueprint():
     @login_required
     def list_active_sessions():
         db_session = get_session()
+        # Also done every minute in the background (session_reaper.py);
+        # doing it here keeps the list right when that isn't running, e.g.
+        # under the Flask dev server.
+        if expire_stale_sessions(db_session):
+            db_session.commit()
         active_sessions = list_sessions(db_session)
         return success_response('Returned active sessions', payload=[s.as_dict() for s in active_sessions], level=logging.DEBUG)
 
-    @bp.route('/sessions/<string:serial>', methods=['GET', 'DELETE'])
+    @bp.get('/sessions/<string:serial>')
     @login_required
-    def session_actions(serial: str):
+    def get_active_session(serial: str):
+        active = get_provisioning_session(get_session(), serial)
+        if active is None:
+            return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
+        return success_response(f'Returned session for {serial}', payload=active.as_dict(), level=logging.DEBUG)
+
+    @bp.delete('/sessions/<string:serial>')
+    @login_required
+    def cancel_session(serial: str):
+        """Ends a provisioning session that will never complete (the device
+        died, was unplugged, or the script failed before reporting back), so
+        the device can be deleted or provisioned again. Logged as a
+        provision_canceled event. If the device does report back later, it
+        gets a 404 device_not_active."""
         db_session = get_session()
         active = get_provisioning_session(db_session, serial)
         if active is None:
             return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
 
-        match (request.method):
-            case 'GET':
-                return success_response(f'Returned session for {serial}', payload=active.as_dict(), level=logging.DEBUG)
-
-            case 'DELETE':
-                # See docs/database.md, "Stale sessions" — cancellation is
-                # only ever admin-initiated, and only once the session has
-                # been quiet longer than the timeout. Never auto-expired.
-                if not active.is_stale():
-                    return error_response(
-                        f"{serial}'s session is still active and cannot be cancelled yet",
-                        'session_not_stale',
-                        code=409,
-                    )
-                add_log_entry(
-                    db_session,
-                    serial=serial,
-                    event='provision_cancelled',
-                    ip=active.ip,
-                    image=active.image,
-                    config_file=active.config_file,
-                    detail=f'Cancelled by operator after {SESSION_STALE_AFTER_MINUTES} minutes of inactivity',
-                )
-                delete_provisioning_session(db_session, serial)
-                db_session.commit()
-                return success_response(f'Session for {serial} cancelled by user {current_user.username}')
-
-            case _:
-                return error_response('Method not allowed', 'method_not_allowed', code=405, silent=True)
+        add_log_entry(
+            db_session,
+            serial=serial,
+            event='provision_canceled',
+            ip=active.ip,
+            image=active.image,
+            config_file=active.config_file,
+            detail=f'canceled by {current_user.username}',
+        )
+        delete_provisioning_session(db_session, serial)
+        db_session.commit()
+        return success_response(f'Session for {serial} canceled')
 
     return bp

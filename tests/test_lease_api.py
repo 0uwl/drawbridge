@@ -5,6 +5,7 @@ import pytest
 from drawbridge import create_app
 from drawbridge.db import get_session
 from drawbridge.models import Device, DeviceLogEntry, ProvisioningLog, ProvisioningSession, ZTPFile
+from drawbridge.queries import set_setting
 
 BASE = '/api/v1'
 
@@ -91,16 +92,15 @@ def test_provision_request_missing_version_returns_422(client, device):
     assert response.get_json()['error'] == 'missing_parameter'
 
 
-def test_provision_request_rejects_mismatched_mac_on_repeat_call(client, app, device):
+def test_provision_request_repeat_call_with_new_mac_updates_session(client, app, device):
     _request(client, device.serial, mac='aa:aa:aa:aa:aa:aa')
     response = _request(client, device.serial, mac='bb:bb:bb:bb:bb:bb')
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
         session = get_session().get(ProvisioningSession, device.serial)
-        assert session.mac == 'aa:aa:aa:aa:aa:aa'
+        assert session.mac == 'bb:bb:bb:bb:bb:bb'
 
 
 def test_provision_request_matching_repeat_call_still_succeeds(client, app, device):
@@ -114,16 +114,15 @@ def test_provision_request_matching_repeat_call_still_succeeds(client, app, devi
         assert session.mac == 'aa:aa:aa:aa:aa:aa'
 
 
-def test_provision_request_rejects_mismatched_ip_on_repeat_call(client, app, device):
+def test_provision_request_repeat_call_from_new_ip_updates_session(client, app, device):
     _request(client, device.serial, environ_overrides={'REMOTE_ADDR': '10.0.0.5'})
     response = _request(client, device.serial, environ_overrides={'REMOTE_ADDR': '10.0.0.9'})
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
         session = get_session().get(ProvisioningSession, device.serial)
-        assert session.ip == '10.0.0.5'
+        assert session.ip == '10.0.0.9'
 
 
 def test_provision_request_allows_filling_in_mac_not_previously_provided(client, app, device):
@@ -271,19 +270,16 @@ def test_provision_request_facts_empty_body_returns_422(client, active_session):
     assert response.get_json()['error'] == 'empty_request_body'
 
 
-def test_provision_request_facts_rejects_mismatched_ip(client, app, active_session):
+def test_provision_request_facts_accepted_from_a_different_ip(client, app, active_session):
     response = client.put(
         f'{BASE}/provision-request/facts',
         json={'serial': active_session.serial, 'model': 'm'},
         environ_overrides={'REMOTE_ADDR': '10.0.0.99'},
     )
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
-
+    assert response.status_code == 200
     with app.app_context():
-        ps = get_session().get(ProvisioningSession, active_session.serial)
-        assert ps.model is None
+        assert get_session().get(ProvisioningSession, active_session.serial).model == 'm'
 
 
 def test_provision_request_facts_accepts_post_too(client, active_session):
@@ -336,17 +332,45 @@ def test_provision_complete_explicit_image_and_config_override_session_fallback(
         assert entry.config_file == 'reported.cfg'
 
 
-def test_provision_complete_rejects_mismatched_ip(client, app, active_session):
+def test_provision_complete_accepted_from_a_different_ip(client, app, active_session):
     response = client.put(
         f'{BASE}/provision-complete', json={'serial': active_session.serial},
         environ_overrides={'REMOTE_ADDR': '10.0.0.99'},
     )
 
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    assert response.status_code == 200
 
     with app.app_context():
-        assert get_session().get(ProvisioningSession, active_session.serial) is not None
+        assert get_session().get(ProvisioningSession, active_session.serial) is None
+
+
+def test_provision_request_unknown_serial_gets_defaults(client, app):
+    with app.app_context():
+        session = get_session()
+        session.add(ZTPFile(file_type='image', filename='cat9k.bin', size_bytes=1, sha256='a' * 64, version='17.12.1'))
+        set_setting(session, 'default_version', '17.12.1')
+        set_setting(session, 'default_config_file', 'base.cfg')
+        session.commit()
+
+    response = _request(client, 'UNKNOWN-0001')
+
+    assert response.status_code == 200
+    assert response.get_json()['payload'] == {
+        'serial': 'UNKNOWN-0001', 'version': '17.12.1', 'image': 'cat9k.bin', 'config_file': 'base.cfg',
+    }
+    with app.app_context():
+        ps = get_session().get(ProvisioningSession, 'UNKNOWN-0001')
+        assert ps.image == 'cat9k.bin'
+
+
+def test_provision_request_prefers_wildcard_over_defaults(client, app):
+    with app.app_context():
+        session = get_session()
+        session.add(Device(serial='*', added_by='operator', config_file='shared.cfg'))
+        set_setting(session, 'default_config_file', 'base.cfg')
+        session.commit()
+
+    assert _request(client, 'UNKNOWN-0001').get_json()['payload']['config_file'] == 'shared.cfg'
 
 
 def test_provision_complete_unknown_serial_returns_404(client):
@@ -402,61 +426,13 @@ def test_provision_complete_failure_keeps_device_logs(client, app, active_sessio
     assert len(remaining) == 1
 
 
-# ProxyFix / X-Forwarded-For correctness (v0-3-2.md) — once behind
-# drawbridge-nginx, every request's direct socket peer is nginx itself, not
-# the real device. Without ProxyFix trusting X-Forwarded-For
-# (drawbridge/main.py), every device would collapse onto the same apparent
-# request.remote_addr, breaking the IP-pinned session model these routes
-# depend on (create_provisioning_session's ip pinning above,
-# provision_complete's session_mismatch check, and
-# queries.find_active_session_by_ip's file-download gate).
-
-def test_provision_request_pins_session_to_x_forwarded_for_ip(client, app, device):
-    response = _request(client, device.serial, headers={'X-Forwarded-For': '192.168.100.42'})
-    assert response.status_code == 200
-
-    with app.app_context():
-        session = get_session().get(ProvisioningSession, device.serial)
-        assert session.ip == '192.168.100.42'
-
-
-def test_provision_request_distinguishes_devices_behind_the_same_proxy_hop(client, app):
-    """Two different devices, same direct connecting peer (the test
-    client's default REMOTE_ADDR simulates nginx) but different
-    X-Forwarded-For — each must still be pinned to its own real IP, not
-    both collapsing onto nginx's address."""
-    with app.app_context():
-        session = get_session()
-        session.add(Device(serial='DEV-A', added_by='operator'))
-        session.add(Device(serial='DEV-B', added_by='operator'))
-        session.commit()
-
-    _request(client, 'DEV-A', headers={'X-Forwarded-For': '192.168.100.10'})
-    _request(client, 'DEV-B', headers={'X-Forwarded-For': '192.168.100.20'})
-
-    with app.app_context():
-        session = get_session()
-        assert session.get(ProvisioningSession, 'DEV-A').ip == '192.168.100.10'
-        assert session.get(ProvisioningSession, 'DEV-B').ip == '192.168.100.20'
-
-
-def test_provision_complete_matches_when_x_forwarded_for_ip_matches_pinned_session(client, app, device):
+def test_x_forwarded_for_is_not_trusted(client, app, device):
+    """No proxy sits in front of Drawbridge, so a client-sent header must not
+    change the IP sessions and rate limits are keyed on."""
     _request(client, device.serial, headers={'X-Forwarded-For': '192.168.100.42'})
-    response = client.put(
-        f'{BASE}/provision-complete', json={'serial': device.serial},
-        headers={'X-Forwarded-For': '192.168.100.42'},
-    )
-    assert response.status_code == 200
 
-
-def test_provision_complete_rejects_when_x_forwarded_for_ip_differs_from_pinned_session(client, app, device):
-    _request(client, device.serial, headers={'X-Forwarded-For': '192.168.100.42'})
-    response = client.put(
-        f'{BASE}/provision-complete', json={'serial': device.serial},
-        headers={'X-Forwarded-For': '192.168.100.99'},
-    )
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_mismatch'
+    with app.app_context():
+        assert get_session().get(ProvisioningSession, device.serial).ip == '127.0.0.1'
 
 
 # Steady-state concurrency

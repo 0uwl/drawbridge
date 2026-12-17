@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Removes every trace of a Drawbridge install: stops and removes the pod
-# and its containers, deletes the Quadlet unit files, deletes the data
-# directory (SQLite DB, TLS cert/key, uploaded images/configs), and
-# removes the Kea configuration install.sh deployed. Leaves podman, Kea's
-# packages, and the four pulled container images alone — re-running
+# Removes every trace of a Drawbridge install: stops and removes the
+# container, deletes the Quadlet unit, and deletes the data directories
+# (SQLite DB, uploaded images/configs). Also cleans up what older installs
+# left behind: the pod with its extra containers, and (only if you say so)
+# the Kea configuration. Leaves podman, Kea's packages, and the pulled
+# container images alone — re-running
 # install.sh afterwards is a genuinely fresh install with nothing carried
 # over from whatever version was here before. Meant to be run before every
 # reinstall when testing a new version, not just once.
@@ -16,7 +17,7 @@
 #
 # Usage: ./uninstall.sh [-y|--yes] [--remove-kea-config]
 #   -y, --yes             skip the confirmation prompt for the
-#                         Drawbridge-only parts (pod, Quadlet units, data/
+#                         Drawbridge-only parts (container, Quadlet units, data/
 #                         files dirs) - for scripted use, e.g. always
 #                         running this right before install.sh in an
 #                         upgrade-testing loop. Never implies
@@ -50,7 +51,9 @@ fi
 
 quadlet_dir="$HOME/.config/containers/systemd"
 quadlet_container_file="$quadlet_dir/drawbridge.container"
+# Everything but drawbridge.container is only there on older, pod-based installs.
 QUADLET_FILES=(drawbridge.pod drawbridge.container drawbridge-rsyslog.container drawbridge-bootstrap.container drawbridge-nginx.container)
+# Only there on older installs; install.sh no longer touches Kea.
 KEA_CONF_FILES=(/etc/kea/kea-dhcp4.conf /etc/kea/kea-ctrl-agent.conf /etc/kea/kea-api-password /etc/rsyslog.d/49-drawbridge-kea.conf)
 
 # Volume=%h/.local/share/drawbridge/data:/app/data:Z is editable - an
@@ -107,14 +110,14 @@ for f in "${KEA_CONF_FILES[@]}"; do
 done
 
 echo "This will permanently remove:"
-echo "  - the running Drawbridge pod and its containers (not the pulled images)"
+echo "  - the running Drawbridge container (not the pulled images)"
 for f in "${QUADLET_FILES[@]}"; do
     if [ -f "$quadlet_dir/$f" ]; then
         echo "  - $quadlet_dir/$f"
     fi
 done
 if [ -d "$app_data_dir" ]; then
-    echo "  - $app_data_dir (database, TLS cert/key)"
+    echo "  - $app_data_dir (database)"
 fi
 if [ -d "$app_files_dir" ]; then
     echo "  - $app_files_dir (uploaded images/configs)"
@@ -126,9 +129,7 @@ if [ "$kea_config_found" -eq 1 ]; then
     echo "Drawbridge's to remove."
     echo
 fi
-echo "Left alone: podman, the Kea packages, and the pulled"
-echo "ghcr.io/0uwl/drawbridge:latest / ghcr.io/0uwl/drawbridge-rsyslog:latest /"
-echo "ghcr.io/0uwl/drawbridge-bootstrap:latest / ghcr.io/0uwl/drawbridge-nginx:latest images."
+echo "Left alone: podman, the Kea packages, and the pulled ghcr.io/0uwl/drawbridge* images."
 echo "Backup files (*.bak.*) from previous installs/upgrades are left alone too -"
 echo "remove those by hand if you don't want them."
 echo
@@ -144,16 +145,16 @@ if [ "$assume_yes" -ne 1 ]; then
     esac
 fi
 
-echo "==> Stopping and removing the Drawbridge pod"
-# Covers the normal case (pod started via the Quadlet-generated
-# drawbridge-pod.service, per install.sh's own instructions). daemon-reload
+echo "==> Stopping and removing the Drawbridge container"
+# drawbridge-pod.service only exists on older, pod-based installs. daemon-reload
 # further down removes the generated units entirely once their source
 # Quadlet files are gone, so disabling here is about a clean stop this
 # session, not something that needs to survive that reload.
+systemctl --user stop drawbridge.service >/dev/null 2>&1 || true
 systemctl --user disable --now drawbridge-pod.service >/dev/null 2>&1 || true
 systemctl --user reset-failed drawbridge-pod.service drawbridge.service drawbridge-rsyslog.service drawbridge-bootstrap.service drawbridge-nginx.service >/dev/null 2>&1 || true
-# Belt-and-suspenders: clean up by name too, in case the pod was ever
-# started by hand (podman pod create/run) instead of via the unit above.
+# Belt-and-suspenders: clean up by name too, in case it was ever
+# started by hand (podman run) instead of via the unit above.
 # Only ever removes the pod/containers, never an image - no -i/--rmi flag
 # anywhere in this script.
 podman pod rm -f drawbridge >/dev/null 2>&1 || true
@@ -204,7 +205,7 @@ if [ "$kea_config_found" -eq 1 ]; then
     fi
 fi
 
-echo "==> Done. Removed the Drawbridge pod/containers, Quadlet units,"
+echo "==> Done. Removed the Drawbridge container, Quadlet units,"
 echo "    $app_data_dir, and $app_files_dir."
 if [ "$kea_config_removed" -eq 1 ]; then
     echo "    Also removed the Kea config under /etc/kea."

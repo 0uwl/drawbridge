@@ -2,7 +2,7 @@
 scripts/ztp_script.py's phone-home/completion/log-push flow, standing in for
 mocking scripts/ztp_script.py's own cli-dependent transport when testing the
 general request/response contract. See tests/test_ztp_base.py for the
-Cisco-specific trustpoint/cli behavior that this file deliberately doesn't
+Cisco-specific cli behavior that this file deliberately doesn't
 cover — ztp_mock.py has no cli/C9200CX machinery to test.
 """
 from unittest.mock import MagicMock, patch
@@ -17,7 +17,7 @@ def _response(status_code=200, payload=None):
     return response
 
 
-def test_request_provisioning_uses_https_and_versioned_api_path():
+def test_request_provisioning_uses_http_and_versioned_api_path():
     with patch('requests.get', return_value=_response(200, {'success': True})) as get:
         ztp_mock.request_provisioning('TEST-SERIAL-0001', version='17.9.1')
 
@@ -40,7 +40,7 @@ def test_request_provisioning_returns_none_on_denial():
     assert result is None
 
 
-def test_report_status_uses_https_and_versioned_api_path():
+def test_report_status_uses_http_and_versioned_api_path():
     with patch('requests.put', return_value=_response()) as put:
         ztp_mock.report_status({'serial': 'TEST-SERIAL-0001'})
 
@@ -48,7 +48,7 @@ def test_report_status_uses_https_and_versioned_api_path():
     assert put.call_args.kwargs['json'] == {'serial': 'TEST-SERIAL-0001'}
 
 
-def test_report_device_facts_uses_https_and_versioned_api_path():
+def test_report_device_facts_uses_http_and_versioned_api_path():
     with patch('requests.put', return_value=_response()) as put:
         ztp_mock.report_device_facts('TEST-SERIAL-0001', model='C9200CX-12P-2X2G', version='17.9.1')
 
@@ -58,7 +58,7 @@ def test_report_device_facts_uses_https_and_versioned_api_path():
     }
 
 
-def test_log_to_server_uses_https_and_versioned_api_path():
+def test_log_to_server_uses_http_and_versioned_api_path():
     with patch('requests.put', return_value=_response()) as put:
         ztp_mock.log_to_server('TEST-SERIAL-0001', 'hello')
 

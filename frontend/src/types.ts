@@ -47,10 +47,6 @@ export interface ProvisioningSession {
   state: string
   approved_at: string
   last_seen_at: string
-  // Computed server-side (ProvisioningSession.is_stale()) — the threshold
-  // (SESSION_STALE_AFTER_MINUTES) lives once in drawbridge/models.py, not
-  // duplicated here as a constant to compare last_seen_at against.
-  stale: boolean
 }
 
 export interface ProvisioningLog {
@@ -91,7 +87,6 @@ export interface AuthUser {
   id: number
   username: string
   role: 'admin' | 'operator'
-  auth_source: 'local' | 'saml'
 }
 export interface AdminUser extends AuthUser {
   is_claimed: boolean
@@ -105,6 +100,12 @@ export type ClaimTokenResponse = AdminUser & { claim_token: string }
 
 // --- frontend-only unions ---
 export type FileType = 'image' | 'config'
+
+// Version/config handed to a serial that isn't registered.
+export interface DefaultAssignment {
+  version: string | null
+  config_file: string | null
+}
 export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'canceled'
 
 // --- frontend-only composite shapes ---

@@ -1,7 +1,5 @@
-import fcntl
 import secrets
 import string
-from contextlib import contextmanager
 from pathlib import Path
 
 from flask import current_app, g
@@ -15,18 +13,12 @@ ADMIN_USERNAME = 'admin'
 ADMIN_PASSWORD_LENGTH = 12
 ADMIN_CREDENTIAL_NAME = 'admin_password'
 
-# Arbitrary but fixed pg_advisory_lock key for the bootstrap critical
-# section below — any future second advisory lock should pick a different
-# constant rather than collide with this one.
-_BOOTSTRAP_LOCK_KEY = 835_217_004
-
-
 def init_db(app):
-    """Create this worker's Engine/sessionmaker and prepare the schema.
+    """Create the Engine/sessionmaker and prepare the schema.
 
-    Must be called inside create_app(), after Gunicorn forks each worker —
-    never at module import time, since a sqlite3 connection shared across
-    fork() corrupts the database (see docs/decisions.md).
+    Must be called inside create_app(), after Gunicorn forks its worker,
+    never at module import time: a sqlite3 connection shared across fork()
+    corrupts the database.
     """
     engine = _create_engine(app)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -39,84 +31,35 @@ def init_db(app):
 
 
 def _bootstrap_once(app, engine, session_factory):
-    """Schema creation + seeding + admin bootstrap, serialized across
-    processes so exactly one of them ever does the first-run work — see
-    docs/kea-hook-findings.md #5 for the multi-worker race this replaces.
-    The locking primitive differs by dialect; the sequence inside it
-    doesn't. is_first_run is checked *inside* the lock, not before it —
-    otherwise two Postgres workers could both observe an empty database
-    before either has created it, recreating the same race on a different
-    dialect.
-    """
-    if engine.dialect.name == 'sqlite':
-        lock = _sqlite_lock(app.config['DATABASE_PATH'])
-    else:
-        lock = _postgres_lock(engine)
+    """Schema creation, seeding and first-run admin bootstrap. No locking:
+    Drawbridge runs a single Gunicorn worker (see gunicorn.conf.py), so
+    only one process ever gets here at a time."""
+    is_first_run = not Path(app.config['DATABASE_PATH']).exists()
 
-    with lock:
-        is_first_run = _is_first_run(engine, app.config['DATABASE_PATH'])
+    Base.metadata.create_all(engine)
+    _drop_legacy_columns(engine)
+    _add_new_columns(engine)
 
-        Base.metadata.create_all(engine)
-        _sync_indexes(engine)
+    _sync_indexes(engine)
 
-        with session_factory() as session:
-            _seed_log_retention(session, app)
-            _seed_default_version(session, app)
-            _seed_default_config_file(session, app)
-            if is_first_run:
-                _bootstrap_admin(session, app)
-            session.commit()
+    with session_factory() as session:
+        _seed_log_retention(session, app)
+        _seed_session_timeout(session, app)
+        _seed_default_version(session, app)
+        _seed_default_config_file(session, app)
+        if is_first_run:
+            _bootstrap_admin(session, app)
+        session.commit()
 
 
 def _sync_indexes(engine):
-    """create_all() only emits CREATE INDEX as part of creating a brand-new
-    table — on an already-existing table (i.e. every upgrade of a
-    previously-deployed install, not just a fresh one) an index= added to a
-    model in a later version is silently skipped, since the table itself
-    already exists and create_all() has nothing left to do for it. There's
-    no migration framework here (see docs/database.md), so this is the one
-    schema change that class of tool would otherwise handle: explicitly
-    (re)creating every declared index with checkfirst=True closes that gap
-    for index additions specifically. Column additions/type changes are a
-    different, harder problem and aren't covered by this — none exist yet.
-    Must run inside the same bootstrap lock as create_all() (see
-    _bootstrap_once) so concurrent workers don't race CREATE INDEX.
-    """
+    """create_all() only emits CREATE INDEX while creating a brand-new
+    table, so an index= added to a model later would never reach an existing
+    database. Recreating every declared index with checkfirst=True closes
+    that gap."""
     for table in Base.metadata.tables.values():
         for index in table.indexes:
             index.create(bind=engine, checkfirst=True)
-
-
-@contextmanager
-def _sqlite_lock(database_path: str):
-    """fcntl.flock advisory lock on a sidecar file next to the database.
-    The lock file's own existence/content carries no state — it's purely a
-    mutex handle — so an operator deleting DATABASE_PATH to reset a dev
-    database doesn't need to also delete the lock file; the next run will
-    see the missing database and re-bootstrap normally.
-    """
-    lock_path = database_path + '.bootstrap-lock'
-    with open(lock_path, 'w') as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file, fcntl.LOCK_UN)
-
-
-@contextmanager
-def _postgres_lock(engine):
-    """pg_advisory_lock/unlock on a dedicated connection, not the
-    sessionmaker — the lock is scoped to one physical backend connection
-    (not a transaction), so it must be taken and released on a connection
-    that isn't handed back to the pool for other work in between.
-    """
-    with engine.connect() as connection:
-        connection.execute(text('SELECT pg_advisory_lock(:key)'), {'key': _BOOTSTRAP_LOCK_KEY})
-        try:
-            yield
-        finally:
-            connection.execute(text('SELECT pg_advisory_unlock(:key)'), {'key': _BOOTSTRAP_LOCK_KEY})
 
 
 def get_session() -> Session:
@@ -130,59 +73,66 @@ def get_session() -> Session:
 
 
 def _create_engine(app):
-    url = _database_url(app.config['DATABASE_PATH'])
-    connect_args = {}
+    # check_same_thread=False: the gevent worker can hand a checked-out
+    # connection between greenlets within the one process.
+    engine = create_engine(
+        f"sqlite:///{app.config['DATABASE_PATH']}",
+        connect_args={'check_same_thread': False},
+    )
+    busy_timeout_ms = app.config['SQLITE_BUSY_TIMEOUT_MS']
 
-    # check_same_thread=False: the gevent Gunicorn worker class can hand a
-    # checked-out connection between greenlets within one process (see
-    # docs/database.md, "Concurrency under multiple Gunicorn workers").
-    # SQLite-only — meaningless for a client/server dialect.
-    if url.startswith('sqlite'):
-        connect_args['check_same_thread'] = False
-
-    engine = create_engine(url, connect_args=connect_args)
-
-    if engine.dialect.name == 'sqlite':
-        busy_timeout_ms = app.config['SQLITE_BUSY_TIMEOUT_MS']
-
-        @event.listens_for(engine, 'connect')
-        def _set_sqlite_pragma(dbapi_connection, connection_record):
-            cursor = dbapi_connection.cursor()
-            cursor.execute('PRAGMA journal_mode=WAL')
-            cursor.execute(f'PRAGMA busy_timeout={busy_timeout_ms}')
-            cursor.close()
+    @event.listens_for(engine, 'connect')
+    def _set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute('PRAGMA journal_mode=WAL')
+        cursor.execute(f'PRAGMA busy_timeout={busy_timeout_ms}')
+        cursor.close()
 
     return engine
 
 
-def _is_sqlite(database_path: str) -> bool:
-    """True for a bare filesystem path (the default) or an explicit
-    sqlite:// URL; False for any other SQLAlchemy URL (e.g. a
-    postgresql://... one). Same '://' sniff as _database_url(), factored
-    out so gunicorn.conf.py can use it without duplicating the logic.
-    """
-    return '://' not in database_path or database_path.startswith('sqlite')
+# Columns older Drawbridge versions created that the current models no
+# longer have. They're dropped on startup: auth_source was NOT NULL with no
+# default, so leaving it in place would break creating new users.
+_LEGACY_COLUMNS = {'users': ('auth_source', 'saml_issuer', 'saml_subject')}
 
 
-def _database_url(database_path: str) -> str:
-    """DATABASE_PATH is a bare filesystem path by default, wrapped into a
-    sqlite:/// URL here. A value that's already a SQLAlchemy URL (e.g.
-    postgresql+psycopg://...) is passed through unchanged.
-    """
-    if '://' in database_path:
-        return database_path
-    return f'sqlite:///{database_path}'
+def _drop_legacy_columns(engine):
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in _LEGACY_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {c['name'] for c in inspector.get_columns(table)}
+            for column in columns:
+                if column in existing:
+                    connection.execute(text(f'ALTER TABLE {table} DROP COLUMN {column}'))
 
 
-def _is_first_run(engine, database_path: str) -> bool:
-    """Whether this is the first time init_db has run against this
-    database — gates the admin bootstrap. Must be called while holding the
-    bootstrap lock (see _bootstrap_once) so concurrent workers don't all
-    observe "empty" before any of them has created the schema.
-    """
-    if engine.dialect.name == 'sqlite':
-        return not Path(database_path).exists()
-    return not inspect(engine).has_table('users')
+# Columns added after a table first existed. create_all() only creates
+# missing tables, so these are added to existing databases on startup.
+_NEW_COLUMNS = {
+    'devices': {'version': 'VARCHAR'},
+    'provisioning_sessions': {'last_seen_at': 'VARCHAR', 'model': 'VARCHAR', 'version': 'VARCHAR'},
+    'ztp_files': {'version': 'VARCHAR'},
+}
+
+
+def _add_new_columns(engine):
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in _NEW_COLUMNS.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {c['name'] for c in inspector.get_columns(table)}
+            for column, sql_type in columns.items():
+                if column not in existing:
+                    connection.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}'))
+
+
+def _seed_session_timeout(session, app):
+    if session.get(Setting, 'session_timeout_minutes') is None:
+        session.add(Setting(key='session_timeout_minutes', value=app.config['SESSION_TIMEOUT_MINUTES']))
 
 
 def _seed_log_retention(session, app):
@@ -248,7 +198,6 @@ def _bootstrap_admin(session, app):
     session.add(User(
         username=ADMIN_USERNAME,
         role='admin',
-        auth_source='local',
         password_hash=generate_password_hash(password, method='scrypt'),
         must_reset_password=must_reset,
     ))

@@ -20,33 +20,27 @@ import requests
 
 DRAWBRIDGE_HOST = '192.168.100.1'
 DRAWBRIDGE_PORT = 8080
-DRAWBRIDGE_BASE_URL = f'https://{DRAWBRIDGE_HOST}:{DRAWBRIDGE_PORT}/api/v1'
-
-# Drawbridge's default cert is self-signed (see drawbridge/tls.py) — False
-# mirrors scripts/ztp_script.py's cadata-pinned trust without needing to
-# plumb the actual cert PEM through here too. Never used against a real
-# device; only ever points at a local/dev Drawbridge instance.
-VERIFY = False
+DRAWBRIDGE_BASE_URL = f'http://{DRAWBRIDGE_HOST}:{DRAWBRIDGE_PORT}/api/v1'
 
 
-def request_provisioning(serial, version='17.9.1', base_url=DRAWBRIDGE_BASE_URL, verify=VERIFY):
+def request_provisioning(serial, version='17.9.1', base_url=DRAWBRIDGE_BASE_URL):
     """Mirrors scripts/ztp_script.py's request_provisioning() for non-C9200CX
     platforms: a GET with serial/version as query params, returning the
     parsed decision dict or None if denied/unreachable."""
     response = requests.get(
-        f'{base_url}/provision-request', params={'serial': serial, 'version': version}, verify=verify, timeout=10,
+        f'{base_url}/provision-request', params={'serial': serial, 'version': version}, timeout=10,
     )
     if response.status_code != 200:
         return None
     return response.json()
 
 
-def report_device_facts(serial, model='TEST-PLATFORM', version='17.9.1', base_url=DRAWBRIDGE_BASE_URL, verify=VERIFY):
+def report_device_facts(serial, model='TEST-PLATFORM', version='17.9.1', base_url=DRAWBRIDGE_BASE_URL):
     """Mirrors scripts/ztp_script.py's report_device_facts()."""
     requests.put(
         f'{base_url}/provision-request/facts',
         json={'serial': serial, 'model': model, 'version': version},
-        verify=verify, timeout=10,
+        timeout=10,
     )
 
 
@@ -60,36 +54,36 @@ def build_status_payload(serial):
     }
 
 
-def report_status(payload, base_url=DRAWBRIDGE_BASE_URL, verify=VERIFY):
+def report_status(payload, base_url=DRAWBRIDGE_BASE_URL):
     """Mirrors scripts/ztp_script.py's report_status()."""
-    requests.put(f'{base_url}/provision-complete', json=payload, verify=verify, timeout=10)
+    requests.put(f'{base_url}/provision-complete', json=payload, timeout=10)
 
 
-def log_to_server(serial, message, base_url=DRAWBRIDGE_BASE_URL, verify=VERIFY):
+def log_to_server(serial, message, base_url=DRAWBRIDGE_BASE_URL):
     """Mirrors scripts/ztp_script.py's log_to_server()."""
     requests.put(
-        f'{base_url}/device-logs', json={'serial': serial, 'message': message}, verify=verify, timeout=10,
+        f'{base_url}/device-logs', json={'serial': serial, 'message': message}, timeout=10,
     )
 
 
-def main(serial, version='17.9.1', base_url=DRAWBRIDGE_BASE_URL, verify=VERIFY):
+def main(serial, version='17.9.1', base_url=DRAWBRIDGE_BASE_URL):
     """Mirrors scripts/ztp_script.py's main() — same call sequence and
-    log-message contract, non-C9200CX path only (no trustpoint/copy
+    log-message contract, non-C9200CX path only (no copy
     machinery to simulate here, see the module docstring)."""
-    log_to_server(serial, 'provisioning started', base_url, verify)
+    log_to_server(serial, 'provisioning started', base_url)
 
-    decision = request_provisioning(serial, version, base_url, verify)
+    decision = request_provisioning(serial, version, base_url)
     approved = decision is not None and decision.get('success')
-    log_to_server(serial, 'provision-request: ' + ('approved' if approved else 'denied/unreachable'), base_url, verify)
+    log_to_server(serial, 'provision-request: ' + ('approved' if approved else 'denied/unreachable'), base_url)
     if not approved:
         return
 
-    report_device_facts(serial, base_url=base_url, verify=verify)
-    log_to_server(serial, 'reported device facts', base_url, verify)
+    report_device_facts(serial, base_url=base_url)
+    log_to_server(serial, 'reported device facts', base_url)
 
     payload = build_status_payload(serial)
-    report_status(payload, base_url, verify)
-    log_to_server(serial, 'provisioning complete', base_url, verify)
+    report_status(payload, base_url)
+    log_to_server(serial, 'provisioning complete', base_url)
 
 
 if __name__ == '__main__':

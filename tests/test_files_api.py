@@ -303,11 +303,11 @@ def test_serve_config_is_accessible_with_active_session(app, client, logged_in_c
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
 ])
-def test_serve_returns_403_without_active_session(client, logged_in_client, route, filename):
+def test_serve_is_accessible_without_auth_or_session(client, logged_in_client, route, filename):
     upload(logged_in_client, route, filename)
     response = client.get(f'{BASE}/{route}/{filename}')
-    assert response.status_code == 403
-    assert response.get_json()['error'] == 'no_active_session'
+    assert response.status_code == 200
+    assert response.data == b'test content'
 
 
 @pytest.mark.parametrize('route,filename', [

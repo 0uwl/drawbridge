@@ -34,15 +34,14 @@ USER drawbridge
 
 ENV FLASK_ENV=production
 
-# Informational only — doesn't bind anything itself. Gunicorn's actual bind
-# is now an internal-only port, not this one — drawbridge-nginx (sibling
-# image, same pod) terminates TLS on :8080 and proxies to Gunicorn instead
-# (see v0-3-2.md); :8080 here is a legacy default kept for TLS_DISABLED
-# mode (drawbridge/gunicorn.conf.py), where Gunicorn binds it directly.
-# Device syslog collection (:10514) lives in the sibling drawbridge-rsyslog
-# container (Containerfile.rsyslog, same pod) — see docs/logging.md.
+# Informational only. Gunicorn binds DRAWBRIDGE_PORT (default 8080) for the
+# web UI, the API and everything devices fetch. The built-in syslog
+# receiver listens on SYSLOG_LISTEN_PORT (default 10514/udp); the host
+# publishes the standard port 514 to it (see quadlet/drawbridge.container),
+# since 514 is privileged and this image never runs as root.
 EXPOSE 8080
+EXPOSE 10514/udp
 
-# /app/data and /app/files are mount points (see docs/deployment.md) — do
-# not bake content into the image; bind-mount them at runtime.
-ENTRYPOINT ["gunicorn", "drawbridge:create_app()", "-c", "drawbridge/gunicorn.conf.py"]
+# /app/data (SQLite database) and /app/files (images/configs) are
+# mount points: bind-mount them at runtime, don't bake content in.
+CMD ["gunicorn", "drawbridge:create_app()", "-c", "drawbridge/gunicorn.conf.py"]

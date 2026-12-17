@@ -1,9 +1,7 @@
-from datetime import datetime, timedelta, timezone
-
 import pytest
 
 from drawbridge.db import get_session
-from drawbridge.models import Device, DeviceLogEntry, ProvisioningLog, ProvisioningSession, SESSION_STALE_AFTER_MINUTES, Setting, ZTPFile
+from drawbridge.models import Device, DeviceLogEntry, ProvisioningLog, ProvisioningSession, Setting, ZTPFile
 
 BASE = '/api/v1'
 
@@ -44,23 +42,6 @@ def active_session(app, device):
             mac=device.mac,
             ip='10.0.0.5',
             state='lease_approved',
-        )
-        session.add(ps)
-        session.commit()
-    return ps
-
-
-@pytest.fixture()
-def stale_session(app, device):
-    with app.app_context():
-        session = get_session()
-        last_seen = (datetime.now(timezone.utc) - timedelta(minutes=SESSION_STALE_AFTER_MINUTES + 1)).isoformat(timespec='microseconds')
-        ps = ProvisioningSession(
-            serial=device.serial,
-            mac=device.mac,
-            ip='10.0.0.5',
-            state='downloading',
-            last_seen_at=last_seen,
         )
         session.add(ps)
         session.commit()
@@ -389,65 +370,47 @@ def test_get_session_returns_session_payload(logged_in_client, active_session):
     assert payload['state'] == 'lease_approved'
 
 
-def test_get_session_payload_reports_not_stale_when_recently_seen(logged_in_client, active_session):
-    payload = logged_in_client.get(f'{BASE}/devices/sessions/{active_session.serial}').get_json()['payload']
-    assert payload['stale'] is False
-
-
-def test_get_session_payload_reports_stale_after_timeout(logged_in_client, stale_session):
-    payload = logged_in_client.get(f'{BASE}/devices/sessions/{stale_session.serial}').get_json()['payload']
-    assert payload['stale'] is True
-
-
-# DELETE /api/v1/devices/sessions/<serial> — see docs/database.md, "Stale sessions"
-
-def test_cancel_session_returns_401_when_not_logged_in(client, stale_session):
-    response = client.delete(f'{BASE}/devices/sessions/{stale_session.serial}')
+def test_cancel_session_requires_login(app, client):
+    response = client.delete(f'{BASE}/devices/sessions/FJC0000')
     assert response.status_code == 401
 
 
-def test_cancel_session_returns_404_when_not_found(logged_in_client):
-    response = logged_in_client.delete(f'{BASE}/devices/sessions/NOSUCHSERIAL')
+def test_cancel_session_returns_404_when_no_session(logged_in_client):
+    response = logged_in_client.delete(f'{BASE}/devices/sessions/FJC0000')
     assert response.status_code == 404
     assert response.get_json()['error'] == 'session_not_found'
 
 
-def test_cancel_session_returns_409_when_not_yet_stale(app, logged_in_client, active_session):
-    response = logged_in_client.delete(f'{BASE}/devices/sessions/{active_session.serial}')
-    assert response.status_code == 409
-    assert response.get_json()['error'] == 'session_not_stale'
+def test_cancel_session_ends_it_logs_it_and_unblocks_delete(app, logged_in_client, client):
+    _add_image_version(app, '17.12.1', 'cat9k.bin')
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC0001', 'version': '17.12.1'})
+    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001', 'version': '17.9.1'})
+    assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 409
 
-    with app.app_context():
-        assert get_session().get(ProvisioningSession, active_session.serial) is not None
-
-
-def test_cancel_session_returns_200_when_stale(logged_in_client, stale_session):
-    response = logged_in_client.delete(f'{BASE}/devices/sessions/{stale_session.serial}')
+    response = logged_in_client.delete(f'{BASE}/devices/sessions/FJC0001')
     assert response.status_code == 200
 
-
-def test_cancel_session_removes_the_session(app, logged_in_client, stale_session):
-    logged_in_client.delete(f'{BASE}/devices/sessions/{stale_session.serial}')
-    with app.app_context():
-        assert get_session().get(ProvisioningSession, stale_session.serial) is None
-
-
-def test_cancel_session_writes_a_provisioning_log_entry(app, logged_in_client, stale_session):
-    logged_in_client.delete(f'{BASE}/devices/sessions/{stale_session.serial}')
-    with app.app_context():
-        entry = get_session().query(ProvisioningLog).filter_by(serial=stale_session.serial).one()
-    assert entry.event == 'provision_cancelled'
-    assert entry.ip == stale_session.ip
-
-
-def test_cancel_session_retains_device_logs(app, logged_in_client, stale_session):
     with app.app_context():
         session = get_session()
-        session.add(DeviceLogEntry(serial=stale_session.serial, source='script', message='stuck here'))
+        assert session.get(ProvisioningSession, 'FJC0001') is None
+        entry = session.query(ProvisioningLog).filter_by(serial='FJC0001').one()
+        assert entry.event == 'provision_canceled'
+        assert entry.image == 'cat9k.bin'
+        assert entry.detail == 'canceled by operator'
+
+    # A late report from the device is refused, and the device can now be deleted
+    late = client.put(f'{BASE}/provision-complete', json={'serial': 'FJC0001'})
+    assert late.status_code == 404
+    assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 200
+
+
+def test_cancel_session_retains_device_logs(app, logged_in_client, active_session):
+    with app.app_context():
+        session = get_session()
+        session.add(DeviceLogEntry(serial=active_session.serial, source='script', message='stuck here'))
         session.commit()
 
-    logged_in_client.delete(f'{BASE}/devices/sessions/{stale_session.serial}')
+    logged_in_client.delete(f'{BASE}/devices/sessions/{active_session.serial}')
 
     with app.app_context():
-        remaining = get_session().query(DeviceLogEntry).filter_by(serial=stale_session.serial).all()
-    assert len(remaining) == 1
+        assert get_session().query(DeviceLogEntry).filter_by(serial=active_session.serial).count() == 1

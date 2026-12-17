@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 """Base ZTP script served to IOS XE devices by Drawbridge.
 
-Alpha stub only: exercises the fetch/callback contract end-to-end so it can
-be verified without real hardware. It does not verify image or config
-hashes, or push any configuration. That logic is deliberately deferred until
-this can be tested against real IOS XE devices - see docs/decisions.md and
-alpha.md step 5.
+Drawbridge serves this file at GET /ztp.py with DRAWBRIDGE_URL and
+SYSLOG_PORT filled in from the URL the device used to fetch it, so DHCP
+Option 67 is the only place the Drawbridge address has to be configured.
+
+Asks Drawbridge what this device should get, installs the assigned image
+and config, and reports back. Not yet tested on real hardware, and file
+hashes aren't verified - see docs/decisions.md.
 
 Runs only on a real IOS XE device (Guestshell) - `cli` is assumed
 importable unconditionally, no local-testing fallback. See
@@ -13,18 +15,15 @@ tests/ztp_mock.py for a `requests`-based simulation of this same contract,
 used by the test suite instead of running this file off-device.
 """
 
-import base64
 import json
 import os
 import re
-import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 import sys
 
 import logging
-from logging.handlers import SysLogHandler
 
 # Guestshell's cli module raises cli.CLIError on a failed cli()/execute()/
 # configurep() call, per Cisco's own Guestshell Python API docs - assumed
@@ -32,38 +31,29 @@ from logging.handlers import SysLogHandler
 # docs/decisions.md).
 import cli # type: ignore
 
-# Must match the host/port devices reach Drawbridge on (see Option 67 in
-# kea/kea-dhcp4.conf). This script runs on the device (IOS XE Guestshell),
-# not the server, so it can't read the server's DRAWBRIDGE_PORT env var
-# (see docs/deployment.md) - update this constant by hand, along with
-# kea-dhcp4.conf's Option 67 URL, if the server's port ever changes from
-# the default. See docs/decisions.md.
-DRAWBRIDGE_HOST = '192.168.100.1'
-DRAWBRIDGE_PORT = 8080
-DRAWBRIDGE_LOG_PORT = 10514
-DRAWBRIDGE_BASE_URL = f'https://{DRAWBRIDGE_HOST}:{DRAWBRIDGE_PORT}/api/v1'
+# Filled in by Drawbridge when it serves this script (see
+# drawbridge/api/ztp.py). The fallbacks only apply when the file is loaded
+# as-is, e.g. from the test suite.
+DRAWBRIDGE_URL = '{{DRAWBRIDGE_URL}}'
+SYSLOG_PORT = '{{SYSLOG_PORT}}'
+
+if DRAWBRIDGE_URL.startswith('{{'):
+    DRAWBRIDGE_URL = os.environ.get('ZTP_TEST_URL', 'http://127.0.0.1:8080')
+if SYSLOG_PORT.startswith('{{'):
+    SYSLOG_PORT = '514'
+
+DRAWBRIDGE_URL = DRAWBRIDGE_URL.rstrip('/')
+DRAWBRIDGE_HOST = urllib.parse.urlsplit(DRAWBRIDGE_URL).hostname
+DRAWBRIDGE_BASE_URL = f'{DRAWBRIDGE_URL}/api/v1'
 # /files/* is a separate, unversioned Flask blueprint (see docs/api.md) -
 # not under /api/v1 like everything else this script calls.
-DRAWBRIDGE_FILES_BASE_URL = f'https://{DRAWBRIDGE_HOST}:{DRAWBRIDGE_PORT}/files'
+DRAWBRIDGE_FILES_BASE_URL = f'{DRAWBRIDGE_URL}/files'
 
-# The following must be set to this deployment's actual Drawbridge TLS cert (or its
-# issuing CA) before this script is used. A self-signed cert is a valid trust anchor 
-# on its own; no real CA hierarchy required. Used two ways: fed to 
-# `crypto pki authenticate` on C9200CX (no network stack of its own, see below), 
-# and as ssl's `cadata` on other platforms (which do have their own network stack).
-#
-# Auto-synced by drawbridge/tls.py after every Drawbridge restart (see
-# docs/deployment.md, "TLS") to match whatever cert Drawbridge is actually
-# serving - the BEGIN/END markers below mark exactly what gets rewritten;
-# nothing else in this file is touched. Remove the markers if you'd rather
-# manage this by hand instead (e.g. pointing at an org CA rather than the
-# served leaf cert) - Drawbridge skips files missing them.
-# --- DRAWBRIDGE_CA_CERT_PEM:BEGIN ---
-DRAWBRIDGE_CA_CERT_PEM = None
-# --- DRAWBRIDGE_CA_CERT_PEM:END ---
+# Remove the `logging host` line again once provisioning is finished, so
+# the device doesn't keep sending syslog to Drawbridge after it's deployed.
+REMOVE_SYSLOG_HOST_WHEN_DONE = True
 
 C9200CX_PLATFORM = 'C9200CX'
-TRUSTPOINT_NAME = 'DRAWBRIDGE-CA'
 
 STATUS_FILENAME = 'status.json'
 FACTS_FILENAME = 'facts.json'
@@ -72,12 +62,6 @@ STATE_FILENAME = 'state.json'
 PROVISION_REQUEST_FILENAME = 'provision-request.json'
 PROVISION_REQUEST_FLASH_PATH = 'flash:guest-share/' + PROVISION_REQUEST_FILENAME
 PROVISION_REQUEST_LOCAL_PATH = '/bootflash/guest-share/' + PROVISION_REQUEST_FILENAME
-
-# IOS groups a certificate chain's hex dump into 4-byte (8 hex char) groups,
-# 7 groups (28 bytes) per line - matches what `show running-config` renders
-# for any trustpoint's stored CA cert.
-_IOS_HEX_GROUP_CHARS = 8
-_IOS_HEX_GROUPS_PER_LINE = 7
 
 LOGGER: logging.Logger
 
@@ -102,8 +86,8 @@ DEVICE: Device
 
 
 def _setup_logger(name: str, log_file_name: str, level=logging.INFO):
-    """Setup the logger for the ZTP script. Creates handlers for stdout, file and syslog. 
-    Syslog is not used for C9200CX series since they cannot communicate with the device network stack
+    """Setup the logger for the ZTP script. Creates handlers for stdout and
+    file. Drawbridge gets the same lines through log_to_server().
 
     Args:
         name (str): The logger name shown in the message
@@ -132,17 +116,10 @@ def _setup_logger(name: str, log_file_name: str, level=logging.INFO):
     file_handler.setLevel(level)
     file_handler.setFormatter(formatter)
 
-    # SyslogHandler for sending logs to Drawbridge, if platform is not C9200CX
-    syslog_handler = SysLogHandler(address=(DRAWBRIDGE_HOST, DRAWBRIDGE_PORT))
-    syslog_handler.setLevel(level)
-    syslog_handler.setFormatter(formatter)
-
     # Avoid adding handlers multiple times
     if not new_logger.handlers:
         new_logger.addHandler(stdout_handler)
         new_logger.addHandler(file_handler)
-        if DEVICE.is_c9200cx:
-            new_logger.addHandler(syslog_handler)
 
     return new_logger
 
@@ -180,57 +157,14 @@ def _get_device_info():
     )
 
 
-def _pem_to_ios_cert_chain_block(pem: str) -> str:
-    """Renders a PEM certificate as the `crypto pki certificate chain`
-    config block IOS itself uses to persist an authenticated trustpoint's CA
-    cert (see `show running-config` on any router with one configured) -
-    the exact hex-dump format (4-byte/8-hex-char groups, 7 per line,
-    2-space-indented, terminated with `quit`) IOS renders and re-parses
-    certs in.
-
-    The `certificate ca <serial>` label below is an arbitrary hex token,
-    not the certificate's real X.509 serial number - it only exists to
-    distinguish multiple entries within one trustpoint's chain.
-
-    Feeding this block straight into config mode installs the cert as
-    already-trusted with no further step needed.
-    """
-    body = ''.join(line for line in pem.strip().splitlines() if not line.startswith('-----'))
-    hex_bytes = base64.b64decode(body).hex().upper()
-    groups = [hex_bytes[i:i + _IOS_HEX_GROUP_CHARS] for i in range(0, len(hex_bytes), _IOS_HEX_GROUP_CHARS)]
-    lines_per_group = _IOS_HEX_GROUPS_PER_LINE
-    hex_lines = [
-        '  ' + ' '.join(groups[i:i + lines_per_group])
-        for i in range(0, len(groups), lines_per_group)
-    ]
-    return ' \n '.join([*hex_lines])
-
-
-def _ensure_c9200cx_trustpoint():
-    """Installs DRAWBRIDGE_CA_CERT_PEM as a trusted IOS XE trustpoint on a C9200CX
-    so that`copy https://...` can validate Drawbridge's certificate or fail outright
-    """
-    assert DRAWBRIDGE_CA_CERT_PEM is not None  # synced by drawbridge/tls.py before real use
-
-    command = f"""crypto pki trustpoint {TRUSTPOINT_NAME}
-    enrollment terminal
-    revocation-check none
-    exit
-    """
-    print(f'> Sending command: {command}')
-    cli.configurep(command)
-
-    command = f"""crypto pki certificate chain {TRUSTPOINT_NAME}
-    certificate ca 01
-    {_pem_to_ios_cert_chain_block(DRAWBRIDGE_CA_CERT_PEM)}
-    quit
-    """
-    print(f'> Sending command: {command}')
-    cli.configurep(command)
-
-    command = f'ip http client secure-trustpoint {TRUSTPOINT_NAME}'
-    print(f'> Sending command: {command}')
-    cli.configurep(command)
+def configure_syslog(enable):
+    """Points the device's own syslog at Drawbridge (or removes that again),
+    so its logs show up live in the Device Logs view."""
+    line = f'logging host {DRAWBRIDGE_HOST} transport udp port {SYSLOG_PORT}'
+    if enable:
+        cli.configurep([line, 'logging trap informational'])
+    else:
+        cli.configurep([f'no {line}'])
 
 
 def request_provisioning():
@@ -250,7 +184,6 @@ def request_provisioning():
         # C9200CX's Guestshell has no usable network stack of its own -
         # direct socket calls fail. Fetch via IOS XE's own 'copy' primitive
         # instead (see docs/decisions.md "C9200CX network stack isolation").
-        # The trustpoint this needs is already set up once in main().
         cli.execute(f'copy {url} {PROVISION_REQUEST_FLASH_PATH}')
         # ponytail: copy's behavior on a non-2xx response (e.g. a 404 denial)
         # is unverified without real hardware - treat a missing/unreadable
@@ -263,16 +196,13 @@ def request_provisioning():
             log_to_server(f'Failed to read request result from {PROVISION_REQUEST_LOCAL_PATH}: {e}')
             return None
 
-    # Other platforms: Guestshell has its own network stack - verify
-    # Drawbridge's cert directly rather than delegating to IOS XE's copy.
-    context = ssl.create_default_context(cadata=DRAWBRIDGE_CA_CERT_PEM)
+    # Other platforms: Guestshell has its own network stack.
     try:
-        with urllib.request.urlopen(url, timeout=10, context=context) as response:
+        with urllib.request.urlopen(url, timeout=10) as response:
             return json.load(response)
-    except urllib.error.HTTPError as e:
+    except urllib.error.URLError as e:  # 404/409 (nothing assigned) or unreachable
         log_to_server(f'Failed to request provisioning from {url}: {e}')
-        return None  # e.g. 404 device_not_found - denied, fail closed
-
+        return None
 
 
 def build_status_payload():
@@ -281,7 +211,7 @@ def build_status_payload():
         'event': 'provision_complete',
         'image': None,
         'config_file': None,
-        'detail': 'ztp_script.py stub - contract test only, no provisioning performed',
+        'detail': 'ztp_script.py finished',
     }
 
 
@@ -300,10 +230,9 @@ def _put_json(url, payload, filename):
         cli.execute(f'copy flash:/guest-share/{filename} {url}')
         return
 
-    context = ssl.create_default_context(cadata=DRAWBRIDGE_CA_CERT_PEM)
     body = json.dumps(payload).encode('utf-8')
     request = urllib.request.Request(url, data=body, method='PUT', headers={'Content-Type': 'application/json'})
-    urllib.request.urlopen(request, timeout=10, context=context)
+    urllib.request.urlopen(request, timeout=10)
 
 
 def report_new_state(state):
@@ -348,11 +277,14 @@ def report_device_facts():
 
 
 def log_to_server(message):
-    """Reports one log line to Drawbridge's device-log feed
-    """
+    """Reports one log line to Drawbridge's device-log feed. Best-effort: a
+    failure here never stops provisioning."""
     url = f'{DRAWBRIDGE_BASE_URL}/device-logs'
     LOGGER.info(message)
-    _put_json(url, {'serial': DEVICE.serial, 'message': message}, 'devicelog.json')
+    try:
+        _put_json(url, {'serial': DEVICE.serial, 'message': message}, 'devicelog.json')
+    except Exception as e:
+        LOGGER.warning(f'Could not send log line to Drawbridge: {e}')
 
 
 # Flash filenames fetched this run - wipe_device() removes exactly these,
@@ -411,12 +343,12 @@ def _apply_config(filename):
 
 def wipe_device():
     """Best-effort cleanup: removes every file this script wrote to the
-    device and reverts the C9200CX trustpoint config, so nothing about
+    device and stops its syslog to Drawbridge, so nothing about
     this run's involvement lingers once it's done. Called as the literal
     last thing main() does, in a finally block, regardless of outcome
     (success, failure, or denial) - each step is independently caught so
-    one failure (e.g. a file that was never written on a denied run, or a
-    trustpoint that was never installed) doesn't skip the rest.
+    one failure (e.g. a file that was never written on a denied run)
+    doesn't skip the rest.
     """
     if 'DEVICE' not in globals():
         return  # failed before Device info could even be read - nothing was written yet
@@ -430,11 +362,11 @@ def wipe_device():
         except OSError as e:
             print(f'wipe_device: could not remove {filename}: {e}')
 
-    if DEVICE.is_c9200cx:
+    if REMOVE_SYSLOG_HOST_WHEN_DONE:
         try:
-            cli.configurep(f'no crypto pki trustpoint {TRUSTPOINT_NAME}')
+            configure_syslog(False)
         except cli.CLIError as e:
-            print(f'wipe_device: could not remove trustpoint {TRUSTPOINT_NAME}: {e}')
+            print(f'wipe_device: could not remove syslog host: {e}')
 
 
 def main():
@@ -457,12 +389,7 @@ def main():
         return
 
     try:
-        print()
-
-        if DEVICE.is_c9200cx:
-            LOGGER.info(f'Platform is {DEVICE.model}. Manually inserting trustpoint name for TLS')
-            _ensure_c9200cx_trustpoint()
-
+        configure_syslog(True)
         log_to_server('Provisioning started. Requesting permission from Drawbridge')
 
         decision = request_provisioning()
@@ -485,7 +412,7 @@ def main():
         log_to_server('Provisioning complete')
 
     except cli.CLIError as e:
-        # Catches any fatal CLI failure from this point on (trustpoint
+        # Catches any fatal CLI failure from this point on (syslog
         # setup, image install, config apply, ...) - log the exact error
         # and still try to tell Drawbridge this run failed, rather than
         # leaving it stuck showing the last state the device reported.

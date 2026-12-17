@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from flask_login import UserMixin
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -17,7 +17,7 @@ def utcnow_iso() -> str:
 
 
 class Device(Base):
-    """Operator-managed allowlist entry. Exists from registration through the
+    """A registered device and its assignment. Exists from registration through the
     full ZTP lifecycle — not deleted on provisioning so a failed run can be
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
@@ -51,19 +51,11 @@ PROVISIONING_STATES = frozenset({
     'updating_software', 'rebooting', 'configuring', 'error',
 })
 
-# A safety margin against a stuck session (device crashed/pulled mid-install),
-# not an operator-tunable policy like log_retention_days — no per-site
-# variability rationale for making this a Setting, so it stays a constant
-# until something actually needs it configurable. See v0-3-0.md, "Addendum".
-SESSION_STALE_AFTER_MINUTES = 60
-
-
 class ProvisioningSession(Base):
     """Transient record of an in-progress ZTP run. Created when
     /api/v1/provision-request approves a serial; deleted when
-    /api/v1/provision-complete fires (success or failure), or when an
-    operator cancels a stale session (see is_stale() below). The Device
-    allowlist row is not touched."""
+    /api/v1/provision-complete fires (success or failure). The Device
+    row is not touched."""
     __tablename__ = 'provisioning_sessions'
 
     serial: Mapped[str] = mapped_column(primary_key=True)
@@ -81,15 +73,10 @@ class ProvisioningSession(Base):
     version: Mapped[str | None]
     state: Mapped[str]               # one of PROVISIONING_STATES above
     approved_at: Mapped[str] = mapped_column(default=utcnow_iso)
-    # Distinct from approved_at (set once, at creation): bumped on every
-    # repeat /provision-request call and every correlated /device-logs POST,
-    # so a long-running-but-active install doesn't look stale just because
-    # it was approved over an hour ago.
-    last_seen_at: Mapped[str] = mapped_column(default=utcnow_iso)
-
-    def is_stale(self) -> bool:
-        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=SESSION_STALE_AFTER_MINUTES)).isoformat(timespec='microseconds')
-        return self.last_seen_at < cutoff
+    # Last time the device contacted Drawbridge (script calls, file
+    # downloads, syslog). Sessions silent for longer than the
+    # session_timeout_minutes setting are ended as timed out.
+    last_seen_at: Mapped[str | None] = mapped_column(default=utcnow_iso)
 
     def as_dict(self) -> dict:
         return {
@@ -102,8 +89,7 @@ class ProvisioningSession(Base):
             'version': self.version,
             'state': self.state,
             'approved_at': self.approved_at,
-            'last_seen_at': self.last_seen_at,
-            'stale': self.is_stale(),
+            'last_seen_at': self.last_seen_at or self.approved_at,
         }
 
 
@@ -159,28 +145,6 @@ class DeviceLogEntry(Base):
         }
 
 
-class KeaLogEntry(Base):
-    """Kea's own DHCP server logs (lease grants, config errors — not
-    device-authored content), forwarded via a second drawbridge-rsyslog
-    listener (:10515, separate from device syslog's :10514 — see
-    docs/logging.md). No serial/device correlation exists for these lines,
-    unlike DeviceLogEntry — this is host-daemon operational log, not
-    per-device content. Subject to the same retention policy as
-    ProvisioningLog/DeviceLogEntry."""
-    __tablename__ = 'kea_logs'
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    message: Mapped[str]
-    timestamp: Mapped[str] = mapped_column(default=utcnow_iso, index=True)  # purge_expired_kea_logs range-scans this
-
-    def as_dict(self) -> dict:
-        return {
-            'id': self.id,
-            'message': self.message,
-            'timestamp': self.timestamp,
-        }
-
-
 class Setting(Base):
     """Small admin-configurable key/value store. First row of interest:
     key='log_retention_days', value='30' (or 'indefinite')."""
@@ -226,12 +190,9 @@ class User(Base, UserMixin):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(unique=True)
     email: Mapped[str | None]
-    password_hash: Mapped[str | None]   # null for SAML-only operators
+    password_hash: Mapped[str | None]   # null until the account is claimed
     claim_token: Mapped[str | None]     # single-use token gating POST /auth/claim, nulled once claimed
     role: Mapped[str]                   # 'admin' or 'operator'
-    auth_source: Mapped[str]            # 'local' or 'saml'
-    saml_issuer: Mapped[str | None]     # IdP entity ID, set once SAML lands
-    saml_subject: Mapped[str | None]    # IdP NameID, set once SAML lands
     is_active: Mapped[bool] = mapped_column(default=True)
     must_reset_password: Mapped[bool] = mapped_column(default=False)  # see docs/authentication.md
     created_at: Mapped[str] = mapped_column(default=utcnow_iso)
