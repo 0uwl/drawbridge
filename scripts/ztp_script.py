@@ -202,13 +202,17 @@ def request_provisioning():
         return None
 
 
-def build_status_payload():
+def build_status_payload(image=None):
+    detail = 'ztp_script.py finished'
+    if image:
+        # Drawbridge logs the assigned image either way, so say it isn't running.
+        detail += f'; image {image} downloaded but not installed'
     return {
         'serial': DEVICE.serial,
         'event': 'provision_complete',
         'image': None,
         'config_file': None,
-        'detail': 'ztp_script.py finished',
+        'detail': detail,
     }
 
 
@@ -300,9 +304,8 @@ def _install_image(filename):
     log_to_server(f'Fetching image {filename}')
     _fetch_to_flash('images', filename)
 
-    report_new_state('updating_software')
-    log_to_server(f'Installing image {filename}')
-    # TODO: Configure EEM script for installing image
+    log_to_server(f'Image {filename} downloaded but not installed: installing is disabled for now')
+    # TODO: Report updating_software and configure EEM script for installing image
     # cli.execute(f'install add file flash:{filename} activate commit')
 
 
@@ -392,7 +395,7 @@ def main():
         if assigned.get('config_file'):
             _apply_config(assigned['config_file'])
 
-        payload = build_status_payload()
+        payload = build_status_payload(assigned.get('image'))
         report_complete(payload)
         log_to_server('Provisioning complete')
 

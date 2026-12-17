@@ -121,9 +121,11 @@ def test_golden_path_with_the_served_script(app, logged_in_admin_client, client,
         assert [(entry.event, entry.image, entry.config_file) for entry in logs] == [
             ('provision_complete', 'cat9k.bin', 'base.cfg'),
         ]
+        assert logs[0].detail == 'ztp_script.py finished; image cat9k.bin downloaded but not installed'
         messages = [entry.message for entry in session.query(DeviceLogEntry).filter_by(serial=SERIAL)]
         assert messages[0] == 'Provisioning started. Requesting permission from Drawbridge'
-        assert 'State changed to updating_software' in messages
+        assert 'State changed to updating_software' not in messages
+        assert 'Image cat9k.bin downloaded but not installed: installing is disabled for now' in messages
         assert messages[-1] == 'Provisioning complete'
 
 

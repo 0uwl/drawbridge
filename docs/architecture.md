@@ -74,7 +74,8 @@ port. See [database.md](database.md).
 6. The script reports its model and version, downloads the image
    if there is one, applies the config, and logs its progress and state to
    `/api/v1/device-logs`. Installing the image is disabled for now: it will
-   be done through an EEM script, which isn't written yet.
+   be done through an EEM script, which isn't written yet. The device log
+   and the completion entry's detail both say the image wasn't installed.
 7. The script reports completion with `PUT /api/v1/provision-complete`.
    Drawbridge writes a `ProvisioningLog` row and deletes the session. The
    registered `Device` row stays until an operator deletes it, so a device
