@@ -78,3 +78,20 @@ repo root.
 
 `./dev.sh` starts a full dev session (Flask with reload plus the Vite dev
 server with HMR) in a container; see [docs/frontend.md](docs/frontend.md).
+
+### Branches and releases
+
+```
+feature branch ──PR──> development ──release PR──> main
+```
+
+1. Branch from `development` and open a PR back into it. CI runs on the PR.
+2. Merging publishes the `:development` image. Try it on a test device.
+3. To release, open a PR from `development` into `main` and merge it with a
+   merge commit (not squash or rebase). That publishes `:latest`. Then tag
+   `main`.
+4. A workflow opens a PR from `main` back into `development`. Merge it, also
+   with a merge commit, before the next release.
+
+`main` only accepts PRs from `development`; a CI check fails for any other
+branch. Urgent fixes take the same route.

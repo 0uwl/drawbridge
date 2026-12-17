@@ -8,7 +8,7 @@ on:
     # if: below) for any further testing-stage branches.
     branches: [main, development]
   pull_request:
-    branches: [main]
+    branches: [main, development]
 
 jobs:
   changes:
