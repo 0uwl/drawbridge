@@ -19,7 +19,7 @@ What's covered, roughly by file:
 - `test_ztp_api.py`: `/ztp.py` fills in the URL and syslog port, refuses an
   unsafe `Host` header, and serves valid Python.
 - `test_ztp_base.py`: the script's own logic with `urlopen` and IOS XE's
-  `cli` module mocked: HTTP URLs, the C9200CX `copy` path, image install
+  `cli` module mocked: HTTP URLs, the C9200CX `copy` path, image download
   and config apply, cleanup, adding and removing the syslog host.
 - `test_ztp_mock.py`: `ztp_mock.py`, a small `requests` client that acts
   like a device. Run it by hand against a live instance with

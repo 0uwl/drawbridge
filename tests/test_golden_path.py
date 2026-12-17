@@ -86,7 +86,7 @@ def _run_served_script(client, monkeypatch, serial):
     show_version = f'System serial number : {serial}\nModel Number : C9300-24T\nVersion 17.9.1\n'
     commands = []
     cli = types.ModuleType('cli')
-    cli.CLIError = type('CLIError', (Exception,), {})
+    cli.IOSPCLIError = type('IOSPCLIError', (Exception,), {})
     cli.cli = lambda command: show_version if command == 'show version' else ''
     cli.execute = cli.configurep = commands.append
     monkeypatch.setitem(sys.modules, 'cli', cli)
@@ -111,7 +111,7 @@ def test_golden_path_with_the_served_script(app, logged_in_admin_client, client,
     commands = _run_served_script(client, monkeypatch, SERIAL)
 
     assert 'copy http://drawbridge.test:8080/files/images/cat9k.bin flash:' in commands
-    assert 'install add file flash:cat9k.bin activate commit' in commands
+    assert not any(c.startswith('install ') for c in commands if isinstance(c, str))
     assert 'copy flash:base.cfg running-config' in commands
 
     with app.app_context():
