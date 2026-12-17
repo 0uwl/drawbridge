@@ -4,6 +4,9 @@ import type { ProvisioningSession } from '../types'
 
 interface SessionsState {
   items: ProvisioningSession[]
+  // False until the first successful fetch, so "nothing there" can be told
+  // apart from "don't know yet".
+  loaded: boolean
   loading: boolean
   error: string | null
 }
@@ -11,6 +14,7 @@ interface SessionsState {
 export const useSessionsStore = defineStore('sessions', {
   state: (): SessionsState => ({
     items: [],
+    loaded: false,
     loading: false,
     error: null,
   }),
@@ -20,6 +24,7 @@ export const useSessionsStore = defineStore('sessions', {
       this.error = null
       try {
         this.items = await client.get<ProvisioningSession[]>('/devices/sessions')
+        this.loaded = true
         return true
       } catch (err) {
         this.error = (err as Error).message
