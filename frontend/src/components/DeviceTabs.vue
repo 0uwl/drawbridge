@@ -5,12 +5,13 @@ const route = useRoute()
 </script>
 
 <template>
-  <div role="tablist" class="tabs tabs-boxed mb-4 w-fit">
-    <router-link to="/sessions" role="tab" class="tab" :class="{ 'tab-active': route.path === '/sessions' }">
+  <!-- Links between two pages, so navigation rather than ARIA tabs. -->
+  <nav aria-label="Devices" class="tabs tabs-box mb-4 w-fit">
+    <router-link to="/sessions" class="tab" :class="route.path === '/sessions' ? 'tab-active' : 'text-base-content/80'">
       Active Sessions
     </router-link>
-    <router-link to="/devices" role="tab" class="tab" :class="{ 'tab-active': route.path === '/devices' }">
+    <router-link to="/devices" class="tab" :class="route.path === '/devices' ? 'tab-active' : 'text-base-content/80'">
       Allowlist
     </router-link>
-  </div>
+  </nav>
 </template>

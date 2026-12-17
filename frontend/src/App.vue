@@ -13,19 +13,21 @@ async function logout(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="route.path !== '/login'" class="navbar bg-base-100 shadow-sm px-6">
+  <header v-if="route.path !== '/login'" class="navbar flex-wrap bg-base-100 shadow-sm px-6">
     <div class="flex-1">
       <span class="text-xl font-bold">Drawbridge</span>
     </div>
-    <div class="flex-none gap-2">
+    <nav aria-label="Main" class="flex flex-wrap items-center">
       <router-link to="/sessions" class="btn btn-ghost btn-sm">Devices</router-link>
       <router-link to="/files" class="btn btn-ghost btn-sm">Files</router-link>
       <router-link to="/log" class="btn btn-ghost btn-sm">Log</router-link>
       <router-link to="/settings" class="btn btn-ghost btn-sm">Settings</router-link>
       <span v-if="auth.currentUser" class="text-sm text-base-content/60 ml-2">{{ auth.currentUser.username }}</span>
       <button class="btn btn-ghost btn-sm" @click="logout">Logout</button>
-    </div>
-  </div>
+    </nav>
+  </header>
 
-  <router-view />
+  <main>
+    <router-view />
+  </main>
 </template>

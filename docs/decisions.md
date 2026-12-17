@@ -184,3 +184,13 @@ the Quadlet unit from the release's tag, so the unit and the image match.
 
 Every device interaction is a plain synchronous
 HTTP request.
+
+## Adding many devices uses one request per serial
+
+The Devices page posts
+each serial in a pasted list to `POST /api/v1/devices/` in turn, instead of
+using a bulk route. One rejected serial then doesn't stop the rest, and no
+new API is needed. `POST` overwrites a serial that's already registered, so
+the page fetches the list first and skips those. Two operators adding the same
+serial at the same moment can still overwrite each other. Add a bulk route if
+batches grow to hundreds.
