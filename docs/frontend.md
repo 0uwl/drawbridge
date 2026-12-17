@@ -22,16 +22,13 @@ frontend/
     ├── App.vue          ← navbar shell + <router-view/>
     ├── style.css        ← Tailwind/DaisyUI entry point (see Styling below)
     ├── types.ts         ← shared domain types (API models, unions, ApiError)
-    ├── api/
-    │   └── client.ts    ← typed axios wrapper (get/post/put/delete resolve to the unwrapped payload)
-    ├── stores/          ← one Pinia store per domain (auth, devices, sessions, log, users, settings)
-    ├── components/
-    │   └── DeviceTabs.vue ← shared tab bar (Active Sessions / Allowlist) used by both device views
-    ├── utils/
-    │   └── format.ts    ← formatTimestamp() — abbreviates ISO timestamps to the browser's local date/time-to-minute
-    ├── router/
-    │   └── index.ts     ← routes + the auth navigation guard
-    └── views/           ← Login, Sessions, Devices, Log, Settings
+    ├── api/             ← typed axios clients: client.ts (/api/v1), filesClient.ts (/files)
+    ├── stores/          ← one Pinia store per domain; the only code that calls the API
+    ├── components/      ← shared components
+    ├── composables/     ← shared composition functions (polling)
+    ├── utils/           ← formatting, file type and provisioning state helpers
+    ├── router/          ← routes + the auth navigation guard
+    └── views/           ← one component per page
 ```
 
 `frontend/node_modules/` and `frontend/dist/` are gitignored and
@@ -57,7 +54,7 @@ currently fails outright against `typescript@7` with
 ## Styling
 
 The UI is styled with **Tailwind CSS v4** and **DaisyUI v5** components
-(`table`, `btn`, `modal`, `navbar`, `alert`, `badge`, `form-control`, etc.).
+(`table`, `btn`, `modal`, `navbar`, `alert`, `badge`, etc.).
 Setup uses Tailwind v4's CSS-first configuration — no `tailwind.config.js`
 or `postcss.config.js`:
 
@@ -68,9 +65,38 @@ or `postcss.config.js`:
   @plugin "daisyui";
   ```
 
+DaisyUI v5 dropped several v4 classes without an error, so `form-control`,
+`label-text`, `input-bordered`, `select-bordered`, `tabs-boxed` and `hover`
+(on table rows) do nothing. Use `flex flex-col` labels, `tabs-box` and
+`row-hover`.
+
+## Dialogs
+
+Use `components/AppDialog.vue` for new dialogs. It opens with `showModal()`,
+so the browser moves focus in, blocks the page behind, closes on Escape and
+returns focus. The `:open` attribute does none of that; some older dialogs
+outside the Devices page still use it. Put a form's error inside its dialog,
+because the dialog covers the page.
+
+## Device status
+
+The Devices page derives each status in `utils/provisioningStates.ts`: the
+active session's state if there is one, otherwise the newest provisioning log
+entry. "No run recorded" also covers runs already purged by log retention.
+A completed run reads "Config applied", not "Provisioned", because installing
+images is disabled (see [architecture.md](architecture.md)).
+
+## Saving and polling
+
+A store that is polled keeps save state (`saving`, `saveError`) apart from
+the state `list()` resets (`loading`, `error`). Otherwise the next poll
+erases a save's error.
+
+## API access
+
 API access stays centralized in the Pinia stores under `stores/` —
 components call store actions and read store state, never import `axios`
-directly. See `alpha.md` step 8 for the store/view breakdown.
+directly.
 
 ## Why one container, no separate frontend server
 
@@ -113,17 +139,8 @@ is exactly the kind of ambiguity worth avoiding outright rather than relying
 on Werkzeug's tie-breaking.
 
 Instead, a `FRONTEND_DIST` constant points directly at
-`drawbridge/static/`, and a catch-all route serves from it:
-
-```python
-@app.route('/', defaults={'path': ''})
-@app.route('/<path:path>')
-def serve_frontend(path):
-    target = FRONTEND_DIST / path
-    if path and target.is_file():
-        return send_from_directory(FRONTEND_DIST, path)
-    return send_from_directory(FRONTEND_DIST, 'index.html')
-```
+`drawbridge/static/`, and a catch-all route (`serve_frontend()`) serves from
+it:
 
 - A request for a real built file (e.g. `/assets/index-abc123.js`) serves
   that file directly.
@@ -196,23 +213,8 @@ before doing a full container build.
 
 ## Container build
 
-The Containerfile's first stage builds the frontend; the final stage copies
-the result in:
-
-```dockerfile
-FROM node:22-slim AS frontend-build
-WORKDIR /frontend
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm ci
-COPY frontend/ .
-RUN npm run build
-
-FROM python:3.12-slim
-...
-COPY . .
-COPY --from=frontend-build /drawbridge/static ./drawbridge/static
-...
-```
+The `Containerfile`'s first stage (`frontend-build`) builds the frontend; the
+final stage copies the result into `drawbridge/static/`.
 
 `npm ci` (not `npm install`) is used in the build stage for a reproducible
 install from the lockfile. The final image never has Node.js in it — only

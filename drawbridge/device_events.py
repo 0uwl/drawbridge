@@ -16,7 +16,8 @@ CISCO_IOS_XE_TRIGGERS = (
 )
 
 # Juniper ZTP - add trigger tuples here once wired up; nothing else in this
-# codebase needs to change (see docs/logging.md, "Multi-vendor").
+# codebase needs to change (see docs/logging.md, "Provisioning
+# state (multi-vendor)").
 JUNIPER_TRIGGERS: tuple = ()
 
 ALL_TRIGGERS = CISCO_IOS_XE_TRIGGERS + JUNIPER_TRIGGERS

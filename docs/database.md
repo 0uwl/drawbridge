@@ -7,105 +7,26 @@ settings, and bootstraps the first admin on a fresh database.
 
 ## Schema
 
-```python
-class Device(Base):
-    """A registered device and its assignment. Exists from registration through the
-    full ZTP lifecycle — not deleted on provisioning so a failed run can be
-    retried without re-registration. Operator must explicitly DELETE to remove."""
-    __tablename__ = 'devices'
+Columns, defaults and the reason for each are in `drawbridge/models.py`.
 
-    serial: Mapped[str] = mapped_column(primary_key=True)  # '*' is the wildcard entry
-    mac: Mapped[str | None]
-    description: Mapped[str | None]
-    version: Mapped[str | None]      # desired version; falls back to default_version Setting on creation
-    config_file: Mapped[str | None]  # falls back to default_config_file Setting on creation
-    added_at: Mapped[str]
-    added_by: Mapped[str | None]
+| Model | Table | Holds | Lifetime |
+|---|---|---|---|
+| `Device` | `devices` | A registered serial and its assigned version and config. Serial `*` is the wildcard entry | Until an operator deletes it |
+| `ProvisioningSession` | `provisioning_sessions` | One run in progress: the assignment handed out, what the device reported, its state and last contact | Deleted when the run completes, fails, times out or is canceled |
+| `ProvisioningLog` | `provisioning_log` | One row per finished run | Purged after the retention window |
+| `DeviceLogEntry` | `device_logs` | Script progress lines and device syslog (see [logging.md](logging.md)) | Purged after the retention window, or with its device |
+| `ZTPFile` | `ztp_files` | Type, size, SHA-256 and version of a file stored under `FILES_PATH/<type>/` | Until the file is deleted |
+| `Setting` | `settings` | Key/value settings an admin can change at runtime | Permanent |
+| `User` | `users` | Accounts and roles (see [authentication.md](authentication.md)) | Until an admin deletes it |
 
+A request-scoped session is opened per Flask request (`get_session()` in
+`drawbridge/db.py`) and closed or rolled back at the end of the request.
 
-class ProvisioningSession(Base):
-    """Transient record of an in-progress ZTP run. Created when
-    /api/provision-request hands a serial an assignment; deleted when
-    /api/provision-complete fires (success or failure). The Device
-    row is not touched."""
-    __tablename__ = 'provisioning_sessions'
-
-    serial: Mapped[str] = mapped_column(primary_key=True)
-    mac: Mapped[str | None]
-    ip: Mapped[str | None]
-    image: Mapped[str | None]        # the assignment handed out (device's own or the defaults)
-    config_file: Mapped[str | None]
-    model: Mapped[str | None]        # reported by the device
-    version: Mapped[str | None]      # reported by the device
-    state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
-                                     # 'updating_software', 'rebooting', 'configuring', 'error'
-    approved_at: Mapped[str]
-    last_seen_at: Mapped[str | None] # last contact from the device; see architecture.md, "Stuck sessions"
-
-
-class ProvisioningLog(Base):
-    """Archival record written when a device completes or fails provisioning
-    and its ProvisioningSession row is deleted. Subject to the retention
-    policy in Setting; purged once a row outlives it."""
-    __tablename__ = 'provisioning_log'
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    serial: Mapped[str]
-    event: Mapped[str]               # 'provision_complete', 'provision_failed', 'provision_canceled', 'provision_timed_out'
-    image: Mapped[str | None]
-    config_file: Mapped[str | None]
-    ip: Mapped[str | None]
-    timestamp: Mapped[str]
-    detail: Mapped[str | None]
-
-
-class ZTPFile(Base):
-    """Metadata record for every file managed by Drawbridge. The file itself
-    lives on disk under FILES_PATH/<type>/; this row tracks its type, size,
-    and SHA-256 so the UI and devices can verify integrity. Composite PK on
-    (file_type, filename) — the same filename may exist under different types."""
-    __tablename__ = 'ztp_files'
-
-    file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config'
-    filename:    Mapped[str] = mapped_column(primary_key=True)
-    size_bytes:  Mapped[int]
-    sha256:      Mapped[str]
-    version:     Mapped[str | None]  # images only, one image per version
-    uploaded_at: Mapped[str]
-    uploaded_by: Mapped[str | None]
-
-
-class Setting(Base):
-    """Small admin-configurable key/value store. First row of interest:
-    key='log_retention_days', value='30' (or 'indefinite'), and
-    default_version / default_config_file, the assignment for unregistered
-    serials."""
-    __tablename__ = 'settings'
-
-    key: Mapped[str] = mapped_column(primary_key=True)
-    value: Mapped[str]
-    updated_at: Mapped[str]
-    updated_by: Mapped[str | None]
-
-
-class User(Base, UserMixin):
-    __tablename__ = 'users'
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    username: Mapped[str] = mapped_column(unique=True)
-    email: Mapped[str | None]
-    password_hash: Mapped[str | None]   # null until the account is claimed
-    claim_token: Mapped[str | None]     # single-use, nulled once claimed
-    role: Mapped[str]                   # 'admin' or 'operator'
-    is_active: Mapped[bool] = mapped_column(default=True)
-    must_reset_password: Mapped[bool] = mapped_column(default=False)
-    created_at: Mapped[str]
-    last_login_at: Mapped[str | None]
-```
+## Schema evolution
 
 There's no migration framework. `create_all()` only creates missing
 tables, so on startup `db.py` also adds columns that came later
-(`_add_new_columns`) and missing indexes (`_sync_indexes`) to existing
+(`_add_new_columns`, listed in `_NEW_COLUMNS`) and missing indexes (`_sync_indexes`) to existing
 databases.
 
 Older versions assigned an image filename (`devices.image`) instead of a
@@ -116,15 +37,6 @@ Older versions had `auth_source`, `saml_issuer` and `saml_subject` columns
 on `users`. `db.py` drops them on startup (`_drop_legacy_columns`), since
 `auth_source` was `NOT NULL` without a default and would otherwise break
 creating users.
-
-`must_reset_password` is set on the bootstrap admin only when its initial
-password came from `ADMIN_PASSWORD` (a plaintext env var) rather than a
-systemd credential or the default random-generated password — see
-[authentication.md](authentication.md) ("Bootstrap admin password sources")
-for why those three sources aren't treated the same.
-
-A request-scoped session is opened per Flask request (e.g. via
-`app.teardown_appcontext`) and closed/rolled back at the end of the request.
 
 ## Concurrency: one gevent worker
 
