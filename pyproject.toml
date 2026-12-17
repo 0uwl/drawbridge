@@ -1,7 +1,7 @@
 [project]
 name = "drawbridge"
 version = "0.0.1"
-description = "Hardened classic ZTP system for Cisco IOS XE devices"
+description = "Web tool for provisioning Cisco IOS XE devices with Classic ZTP"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

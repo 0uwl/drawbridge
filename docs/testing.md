@@ -40,6 +40,8 @@ What's covered, roughly by file:
 - `test_db.py`, `test_queries.py`, `test_models.py`: schema creation, admin
   bootstrap, column and index upgrades, retention purging.
 - `test_device_events.py`: log messages mapped to provisioning states.
+- `test_docs.py`: links in the Markdown files, paths in `AGENTS.md`, and
+  comments that cite a doc section by name all point at something that exists.
 
 `tests/browser-integration/` is a separate, opt-in check that drives the
 UI in headless Chromium against a running `dev.sh` session (not part of

@@ -58,6 +58,6 @@ def load_user(user_id: str):
 def unauthorized():
     """Drawbridge is a JSON API behind a Vue SPA, not server-rendered pages
     — override Flask-Login's default redirect-to-login-view behavior with
-    the standard error envelope. The SPA's axios interceptor (alpha.md step
-    8) handles redirecting to /login on a 401."""
+    the standard error envelope. The SPA's axios interceptor
+    (frontend/src/api/client.ts) handles redirecting to /login on a 401."""
     return error_response('Authentication required', 'unauthorized', code=401, silent=True)
