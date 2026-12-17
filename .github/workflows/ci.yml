@@ -28,7 +28,7 @@ jobs:
         run: pytest -v
       # image-tag pins the linter itself; the action's default is latest.
       - name: Containerfile linting
-        uses: immanuwell/dockerfile-roast@1.7.0
+        uses: immanuwell/dockerfile-roast@1.8.0
         with:
           files: 'Containerfile'
           image-tag: '1.7.0'
