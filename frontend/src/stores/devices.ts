@@ -80,7 +80,7 @@ export const useDevicesStore = defineStore('devices', {
       this.saving = true
       this.saveError = null
       try {
-        await client.put(`/devices/${serial}`, device)
+        await client.put(`/devices/${encodeURIComponent(serial)}`, device)
         await this.list()
         return true
       } catch (err) {
@@ -95,7 +95,7 @@ export const useDevicesStore = defineStore('devices', {
       this.saving = true
       this.saveError = null
       try {
-        await client.delete(`/devices/${serial}`)
+        await client.delete(`/devices/${encodeURIComponent(serial)}`)
         await this.list()
         return true
       } catch (err) {

@@ -24,10 +24,18 @@ export function attachEnvelopeInterceptor(instance: AxiosInstance): void {
       }
 
       const envelope = error.response?.data
-      const message = envelope?.message ?? error.message
-      return Promise.reject(new ApiError(message, envelope?.error ?? null, error.response?.status ?? null))
+      return Promise.reject(new ApiError(describeError(error), envelope?.error ?? null, error.response?.status ?? null))
     },
   )
+}
+
+// Axios's own messages ("Network Error", "timeout of 30000ms exceeded",
+// "Request failed with status code 502") don't say what to do next.
+function describeError(error: AxiosError<{ message?: string }>): string {
+  if (error.response?.data?.message) return error.response.data.message
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return 'Drawbridge took too long to respond. Try again.'
+  if (!error.response) return "Can't reach Drawbridge. Check the connection to the server and try again."
+  return `Drawbridge returned an error (HTTP ${error.response.status}). Try again, or check the server logs.`
 }
 
 // The interceptor above changes what get/post/put/delete actually resolve
@@ -51,6 +59,9 @@ export function wrapTyped(instance: AxiosInstance): TypedClient {
 const client = axios.create({
   baseURL: '/api/v1',
   withCredentials: true,
+  // A hung request would otherwise stall polling for good (usePolling skips
+  // ticks while one is pending). Not on filesClient: image uploads run long.
+  timeout: 30_000,
 })
 
 attachEnvelopeInterceptor(client)

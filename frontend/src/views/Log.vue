@@ -12,7 +12,7 @@ onMounted(() => log.fetchLog())
   <div class="p-6">
     <h1 class="text-2xl font-bold mb-4">Provisioning Log</h1>
 
-    <div v-if="log.error" class="alert alert-error mb-4">{{ log.error }}</div>
+    <div v-if="log.error" role="alert" class="alert alert-error mb-4">{{ log.error }}</div>
 
     <div class="overflow-x-auto">
       <table class="table">
@@ -42,10 +42,13 @@ onMounted(() => log.fetchLog())
             <td>{{ e.image ?? '—' }}</td>
             <td>{{ e.config_file ?? '—' }}</td>
             <td>{{ e.ip ?? '—' }}</td>
-            <td>{{ e.detail ?? '—' }}</td>
+            <td class="min-w-48 wrap-anywhere">{{ e.detail ?? '—' }}</td>
           </tr>
           <tr v-if="log.entries.length === 0">
-            <td colspan="7" class="text-center text-base-content/60">No log entries</td>
+            <td colspan="7" class="text-center text-base-content/60">
+              <template v-if="log.loaded">No log entries</template>
+              <template v-else>{{ log.error ? 'The log could not be loaded' : 'Loading log…' }}</template>
+            </td>
           </tr>
         </tbody>
       </table>

@@ -72,11 +72,10 @@ DaisyUI v5 dropped several v4 classes without an error, so `form-control`,
 
 ## Dialogs
 
-Use `components/AppDialog.vue` for new dialogs. It opens with `showModal()`,
+Every dialog uses `components/AppDialog.vue`. It opens with `showModal()`,
 so the browser moves focus in, blocks the page behind, closes on Escape and
-returns focus. The `:open` attribute does none of that; some older dialogs
-outside the Devices page still use it. Put a form's error inside its dialog,
-because the dialog covers the page.
+returns focus. A `<dialog :open>` does none of that, so don't use one. Put a
+form's error inside its dialog, because the dialog covers the page.
 
 ## Device status
 
@@ -90,7 +89,23 @@ images is disabled (see [architecture.md](architecture.md)).
 
 A store that is polled keeps save state (`saving`, `saveError`) apart from
 the state `list()` resets (`loading`, `error`). Otherwise the next poll
-erases a save's error.
+erases a save's error. A view can also copy the error into a local ref, as
+the session cancel dialog does.
+
+`usePolling` skips a tick while the previous one is still pending, so its
+callback should return a promise. The `/api/v1` client times out after 30
+seconds so a hung request can't stop polling. The files client has no
+timeout, because image uploads run long. The device log store also merges
+overlapping `poll()` calls, since Devices.vue calls it from more than one
+place.
+
+A table that has had no successful fetch yet shows "Loading…" or "could not
+be loaded", not its empty message. Polled stores track this with `loaded`
+(`hasFetched` in the device log store).
+
+The client turns network failures, timeouts and error pages without a JSON
+body into messages that say what to do next. A JSON `message` from the
+server is shown as is.
 
 ## API access
 

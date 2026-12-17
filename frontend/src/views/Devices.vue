@@ -33,12 +33,16 @@ onMounted(() => {
 // (self-reported, only ever live on the session — see docs/decisions.md,
 // "Facts-first provisioning") fresh while a modal is open; the device
 // log feed only actually polls while a modal is open.
-usePolling(() => {
-  devices.list()
-  log.fetchLog()
-  sessions.list()
-  if (detailSerial.value !== null) deviceLogs.poll()
-}, 4000)
+usePolling(
+  () =>
+    Promise.all([
+      devices.list(),
+      log.fetchLog(),
+      sessions.list(),
+      detailSerial.value !== null && deviceLogs.poll(),
+    ]),
+  4000,
+)
 
 const images = computed(() => files.items.filter((f) => f.file_type === 'image'))
 const configs = computed(() => files.items.filter((f) => f.file_type === 'config'))
@@ -579,10 +583,12 @@ async function confirmRemove(): Promise<void> {
                   {{ e.source }}
                 </span>
               </td>
-              <td>{{ e.message }}</td>
+              <td class="wrap-anywhere">{{ e.message }}</td>
             </tr>
             <tr v-if="deviceLogs.entries.length === 0">
-              <td colspan="3" class="text-center text-base-content/60">No log entries</td>
+              <td colspan="3" class="text-center text-base-content/60">
+                {{ deviceLogs.hasFetched ? 'No log entries' : deviceLogs.error ? 'Log could not be loaded' : 'Loading log…' }}
+              </td>
             </tr>
           </tbody>
         </table>

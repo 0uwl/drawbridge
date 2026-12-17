@@ -14,10 +14,10 @@ usePolling(() => deviceLogs.poll(), 2000)
 <template>
   <div class="p-6">
     <h1 class="text-2xl font-bold mb-4">
-      Device Logs<span v-if="serial" class="font-mono"> — {{ serial }}</span>
+      Device Logs<span v-if="serial" class="font-mono wrap-anywhere"> — {{ serial }}</span>
     </h1>
 
-    <div v-if="deviceLogs.error" class="alert alert-error mb-4">{{ deviceLogs.error }}</div>
+    <div v-if="deviceLogs.error" role="alert" class="alert alert-error mb-4">{{ deviceLogs.error }}</div>
 
     <div class="overflow-x-auto">
       <table class="table">
@@ -38,10 +38,13 @@ usePolling(() => deviceLogs.poll(), 2000)
                 {{ e.source }}
               </span>
             </td>
-            <td>{{ e.message }}</td>
+            <td class="min-w-48 wrap-anywhere">{{ e.message }}</td>
           </tr>
           <tr v-if="deviceLogs.entries.length === 0">
-            <td colspan="4" class="text-center text-base-content/60">No log entries</td>
+            <td colspan="4" class="text-center text-base-content/60">
+              <template v-if="deviceLogs.hasFetched">No log entries</template>
+              <template v-else>{{ deviceLogs.error ? 'Device logs could not be loaded' : 'Loading device logs…' }}</template>
+            </td>
           </tr>
         </tbody>
       </table>

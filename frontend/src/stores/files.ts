@@ -6,9 +6,16 @@ import type { FileType, QueueItem, StagedFile, ZTPFile } from '../types'
 
 const CONCURRENCY = 3
 
+function warnBeforeUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault()
+}
+
 interface FilesState {
   items: ZTPFile[]
   queue: QueueItem[]
+  // False until the first successful list(), so an empty table can say
+  // "loading" or "couldn't load" instead of "no files".
+  loaded: boolean
   loading: boolean
   error: string | null
   // Set alongside error from the last failed action's ApiError.code — lets
@@ -22,6 +29,7 @@ export const useFilesStore = defineStore('files', {
   state: (): FilesState => ({
     items: [],
     queue: [],
+    loaded: false,
     loading: false,
     error: null,
     errorCode: null,
@@ -36,6 +44,7 @@ export const useFilesStore = defineStore('files', {
           Object.values(TYPE_PLURAL).map((plural) => filesClient.get<ZTPFile[]>(`/${plural}`)),
         )
         this.items = lists.flat().sort((a, b) => (a.uploaded_at < b.uploaded_at ? 1 : -1))
+        this.loaded = true
         return true
       } catch (err) {
         this.error = (err as Error).message
@@ -54,7 +63,7 @@ export const useFilesStore = defineStore('files', {
       this.errorCode = null
       try {
         const query = confirm ? '?confirm=true' : ''
-        await filesClient.delete(`/${TYPE_PLURAL[fileType]}/${filename}${query}`)
+        await filesClient.delete(`/${TYPE_PLURAL[fileType]}/${encodeURIComponent(filename)}${query}`)
         await this.list()
         return true
       } catch (err) {
@@ -102,7 +111,7 @@ export const useFilesStore = defineStore('files', {
       this.loading = true
       this.error = null
       try {
-        await filesClient.put(`/${TYPE_PLURAL[fileType]}/${filename}`, { sha256 })
+        await filesClient.put(`/${TYPE_PLURAL[fileType]}/${encodeURIComponent(filename)}`, { sha256 })
         await this.list()
         return true
       } catch (err) {
@@ -130,11 +139,14 @@ export const useFilesStore = defineStore('files', {
     async _drainQueue(): Promise<void> {
       if (this._draining) return
       this._draining = true
+      // Closing or reloading the tab aborts every upload in the queue.
+      window.addEventListener('beforeunload', warnBeforeUnload)
       while (this.queue.some((i) => i.status === 'queued')) {
         const workers = Array.from({ length: CONCURRENCY }, () => this._runWorker())
         await Promise.all(workers)
       }
       this._draining = false
+      window.removeEventListener('beforeunload', warnBeforeUnload)
       await this.list()
     },
 
