@@ -18,6 +18,11 @@ provision themselves.
 > bench. Devices aren't authenticated and nothing is encrypted, so anyone on
 > the network can see what's served and fetch it.
 
+> **v0.4.0 hasn't been tested on a real switch yet**, only with automated
+> tests that simulate one. Try it on a spare device first. Installing
+> software images is also disabled for now: an assigned image is downloaded,
+> but the device keeps its current version.
+
 ## Documentation
 
 | Topic | Covers |
