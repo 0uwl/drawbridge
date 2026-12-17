@@ -69,4 +69,7 @@ as `ProvisioningLog`, lazily on insert (see [database.md](database.md)).
 `views/DeviceLogs.vue` (`stores/deviceLogs.ts`) at `/device-logs`,
 optionally filtered with `?serial=`. Clicking a row in the Sessions view
 opens it for that device. It polls every few seconds and uses `after_id` to
-fetch only new rows.
+fetch only new rows. The first fetch returns the newest 500 rows, and the
+page keeps no more than that, dropping the oldest, so one left open for
+hours stays fast. Older rows stay in the database until retention purges
+them.

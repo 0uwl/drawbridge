@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
-import { useDeviceLogsStore } from '../stores/deviceLogs'
+import { DEVICE_LOG_LIMIT, useDeviceLogsStore } from '../stores/deviceLogs'
 import { formatTimestamp } from '../utils/format'
 import { usePolling } from '../composables/usePolling'
 
@@ -18,6 +18,10 @@ usePolling(() => deviceLogs.poll(), 2000)
     </h1>
 
     <div v-if="deviceLogs.error" role="alert" class="alert alert-error mb-4">{{ deviceLogs.error }}</div>
+
+    <p v-if="deviceLogs.entries.length >= DEVICE_LOG_LIMIT" class="text-sm text-base-content/70 mb-2">
+      Showing the newest {{ DEVICE_LOG_LIMIT }} lines.
+    </p>
 
     <div class="overflow-x-auto">
       <table class="table">

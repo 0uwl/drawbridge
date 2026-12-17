@@ -14,6 +14,11 @@ interface DeviceLogsState {
 // lines twice: Devices.vue polls on open and on its interval. So a poll joins
 // the one in flight, and setSerial() bumps generation so a reply for an
 // earlier selection (even of the same serial) is dropped.
+// Same as DEVICE_LOG_LIMIT in drawbridge/api/device_logs.py: the first
+// fetch returns this many, and polling drops the oldest past it, so a
+// page left open for hours doesn't keep every line.
+export const DEVICE_LOG_LIMIT = 500
+
 let generation = 0
 let inFlight: Promise<boolean> | null = null
 
@@ -63,7 +68,7 @@ export const useDeviceLogsStore = defineStore('deviceLogs', {
         })
         // Reselected while this was in flight: these lines may not fit.
         if (gen !== generation) return false
-        this.entries = this.hasFetched ? [...newEntries, ...this.entries] : newEntries
+        this.entries = (this.hasFetched ? [...newEntries, ...this.entries] : newEntries).slice(0, DEVICE_LOG_LIMIT)
         this.hasFetched = true
         return true
       } catch (err) {
