@@ -4,7 +4,8 @@ import { useAuthStore } from '../stores/auth'
 import { useFilesStore } from '../stores/files'
 import { useSettingsStore } from '../stores/settings'
 import { useUsersStore } from '../stores/users'
-import type { DefaultAssignment, UserCreatePayload } from '../types'
+import AppDialog from '../components/AppDialog.vue'
+import type { AdminUser, DefaultAssignment, UserCreatePayload } from '../types'
 
 const auth = useAuthStore()
 const settings = useSettingsStore()
@@ -57,6 +58,11 @@ async function createUser(): Promise<void> {
   }
 }
 
+const pendingDelete = ref<AdminUser | null>(null)
+async function confirmDelete(): Promise<void> {
+  if (pendingDelete.value && (await users.remove(pendingDelete.value.id))) pendingDelete.value = null
+}
+
 const currentPassword = ref('')
 const newPassword = ref('')
 const confirmNewPassword = ref('')
@@ -85,16 +91,19 @@ async function submitChangePassword(): Promise<void> {
   <div class="p-6 flex flex-col gap-8">
     <section>
       <h1 class="text-2xl font-bold mb-4">Log Retention</h1>
-      <div v-if="settings.error" class="alert alert-error mb-4">{{ settings.error }}</div>
+      <div v-if="settings.error" role="alert" class="alert alert-error mb-4">{{ settings.error }}</div>
       <form @submit.prevent="saveRetention" class="flex items-end gap-3">
         <label class="form-control">
           <span class="label-text">Retention (days, or "indefinite")</span>
           <input
-            v-model="retentionInput"
+            v-model.trim="retentionInput"
             type="text"
             class="input input-bordered"
             :placeholder="settings.logRetentionDays ?? ''"
             :disabled="!isAdmin"
+            required
+            pattern="\d+|indefinite"
+            title="A whole number of days, or indefinite"
           />
         </label>
         <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
@@ -111,7 +120,7 @@ async function submitChangePassword(): Promise<void> {
       <form @submit.prevent="saveTimeout" class="flex items-end gap-3">
         <label class="form-control">
           <span class="label-text">Minutes</span>
-          <input v-model.number="timeoutInput" type="number" min="0" step="1" class="input input-bordered w-32" :disabled="!isAdmin" />
+          <input v-model.number="timeoutInput" type="number" min="0" step="1" class="input input-bordered w-32" :disabled="!isAdmin" required />
         </label>
         <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>
       </form>
@@ -140,9 +149,9 @@ async function submitChangePassword(): Promise<void> {
 
     <section v-if="isAdmin">
       <h2 class="text-2xl font-bold mb-4">Users</h2>
-      <div v-if="users.error" class="alert alert-error mb-4">{{ users.error }}</div>
-      <div v-if="users.lastClaimToken" class="alert alert-info mb-4 flex justify-between items-center">
-        <span>Claim token (shown once): <code>{{ users.lastClaimToken }}</code></span>
+      <div v-if="users.error && !pendingDelete" role="alert" class="alert alert-error mb-4">{{ users.error }}</div>
+      <div v-if="users.lastClaimToken" role="status" class="alert alert-info mb-4 flex justify-between items-center">
+        <span class="wrap-anywhere">Claim token (shown once): <code class="select-all">{{ users.lastClaimToken }}</code></span>
         <button class="btn btn-xs" @click="users.lastClaimToken = null">Dismiss</button>
       </div>
 
@@ -158,7 +167,7 @@ async function submitChangePassword(): Promise<void> {
           </thead>
           <tbody>
             <tr v-for="u in users.items" :key="u.id">
-              <td>{{ u.username }}</td>
+              <td class="wrap-anywhere">{{ u.username }}</td>
               <td>
                 <span class="badge" :class="u.role === 'admin' ? 'badge-primary' : 'badge-ghost'">{{ u.role }}</span>
               </td>
@@ -166,17 +175,19 @@ async function submitChangePassword(): Promise<void> {
               <td class="flex gap-2">
                 <button
                   class="btn btn-xs"
+                  :disabled="users.loading"
                   @click="users.updateRole(u.id, u.role === 'admin' ? 'operator' : 'admin')"
                 >
                   Make {{ u.role === 'admin' ? 'operator' : 'admin' }}
                 </button>
                 <button
                   class="btn btn-xs"
+                  :disabled="users.loading"
                   @click="users.resetPassword(u.id)"
                 >
                   Reset password
                 </button>
-                <button class="btn btn-error btn-xs" @click="users.remove(u.id)">Delete</button>
+                <button class="btn btn-error btn-xs" :aria-label="`Delete ${u.username}`" @click="users.error = null; pendingDelete = u">Delete</button>
               </td>
             </tr>
           </tbody>
@@ -186,7 +197,7 @@ async function submitChangePassword(): Promise<void> {
       <form @submit.prevent="createUser" class="flex items-end gap-3">
         <label class="form-control">
           <span class="label-text">New username</span>
-          <input v-model="newUser.username" type="text" class="input input-bordered" required />
+          <input v-model.trim="newUser.username" type="text" class="input input-bordered" autocomplete="off" autocapitalize="none" spellcheck="false" required />
         </label>
         <label class="form-control">
           <span class="label-text">Role</span>
@@ -197,24 +208,36 @@ async function submitChangePassword(): Promise<void> {
         </label>
         <button type="submit" class="btn btn-primary" :disabled="users.loading">Create</button>
       </form>
+
+      <AppDialog :open="pendingDelete !== null" title="Delete user?" @close="pendingDelete = null">
+        <p class="pb-4 wrap-anywhere">
+          This deletes the account <strong>{{ pendingDelete?.username }}</strong>. They can no longer log in. This cannot
+          be undone.
+        </p>
+        <div v-if="users.error" role="alert" class="alert alert-error">{{ users.error }}</div>
+        <div class="modal-action">
+          <button class="btn" @click="pendingDelete = null">Cancel</button>
+          <button class="btn btn-error" :disabled="users.loading" @click="confirmDelete">Delete user</button>
+        </div>
+      </AppDialog>
     </section>
 
     <section>
       <h2 class="text-2xl font-bold mb-4">Change Password</h2>
-      <div v-if="changePasswordError" class="alert alert-error mb-4">{{ changePasswordError }}</div>
-      <div v-if="changePasswordSuccess" class="alert alert-success mb-4">Password changed.</div>
+      <div v-if="changePasswordError" role="alert" class="alert alert-error mb-4">{{ changePasswordError }}</div>
+      <div v-if="changePasswordSuccess" role="status" class="alert alert-success mb-4">Password changed.</div>
       <form @submit.prevent="submitChangePassword" class="flex items-end gap-3">
         <label class="form-control">
           <span class="label-text">Current password</span>
-          <input v-model="currentPassword" type="password" class="input input-bordered" required />
+          <input v-model="currentPassword" type="password" class="input input-bordered" autocomplete="current-password" required />
         </label>
         <label class="form-control">
           <span class="label-text">New password</span>
-          <input v-model="newPassword" type="password" class="input input-bordered" required minlength="8" />
+          <input v-model="newPassword" type="password" class="input input-bordered" autocomplete="new-password" required minlength="8" />
         </label>
         <label class="form-control">
           <span class="label-text">Confirm new password</span>
-          <input v-model="confirmNewPassword" type="password" class="input input-bordered" required minlength="8" />
+          <input v-model="confirmNewPassword" type="password" class="input input-bordered" autocomplete="new-password" required minlength="8" />
         </label>
         <button type="submit" class="btn btn-primary" :disabled="auth.loading">Change password</button>
       </form>

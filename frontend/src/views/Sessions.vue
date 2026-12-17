@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useSessionsStore } from '../stores/sessions'
+import AppDialog from '../components/AppDialog.vue'
 import DeviceTabs from '../components/DeviceTabs.vue'
 import { formatTimestamp } from '../utils/format'
 import { stateBadgeClass, formatStateLabel } from '../utils/provisioningStates'
@@ -10,12 +11,23 @@ const sessions = useSessionsStore()
 usePolling(() => sessions.list(), 4000)
 
 const pendingCancel = ref<string | null>(null)
+// Kept here, not read from sessions.error: the next poll would clear it.
+const cancelError = ref<string | null>(null)
+const canceling = ref(false)
+
+function openCancel(serial: string): void {
+  cancelError.value = null
+  pendingCancel.value = serial
+}
 
 async function confirmCancel(): Promise<void> {
   const serial = pendingCancel.value
-  pendingCancel.value = null
   if (serial === null) return
-  await sessions.cancel(serial)
+  canceling.value = true
+  cancelError.value = null
+  if (await sessions.cancel(serial)) pendingCancel.value = null
+  else cancelError.value = sessions.error
+  canceling.value = false
 }
 </script>
 
@@ -28,7 +40,7 @@ async function confirmCancel(): Promise<void> {
 
     <DeviceTabs />
 
-    <div v-if="sessions.error" class="alert alert-error mb-4">{{ sessions.error }}</div>
+    <div v-if="sessions.error" role="alert" class="alert alert-error mb-4">{{ sessions.error }}</div>
 
     <div class="overflow-x-auto">
       <table class="table">
@@ -61,30 +73,31 @@ async function confirmCancel(): Promise<void> {
             <td :title="s.approved_at">{{ formatTimestamp(s.approved_at) }}</td>
             <td :title="s.last_seen_at">{{ formatTimestamp(s.last_seen_at) }}</td>
             <td>
-              <button class="btn btn-ghost btn-xs" @click.stop="pendingCancel = s.serial">Cancel</button>
+              <button class="btn btn-ghost btn-xs" @click.stop="openCancel(s.serial)">Cancel</button>
             </td>
           </tr>
           <tr v-if="sessions.items.length === 0">
-            <td colspan="9" class="text-center text-base-content/60">No active provisioning sessions</td>
+            <td colspan="9" class="text-center text-base-content/60">
+              <template v-if="sessions.loaded">No active provisioning sessions</template>
+              <template v-else>{{ sessions.error ? 'Sessions could not be loaded' : 'Loading sessions…' }}</template>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
 
     <!-- Cancel confirmation modal -->
-    <dialog class="modal" :open="pendingCancel !== null">
-      <div class="modal-box">
-        <h3 class="font-bold text-lg">Cancel session?</h3>
-        <p class="py-4">
-          This cancels the provisioning session for
-          <span class="font-mono">{{ pendingCancel }}</span> and records it as canceled in the provisioning log.
-          Use this when the device will never report back. This cannot be undone.
-        </p>
-        <div class="modal-action">
-          <button class="btn" @click="pendingCancel = null">Keep waiting</button>
-          <button class="btn btn-error" @click="confirmCancel">Cancel session</button>
-        </div>
+    <AppDialog :open="pendingCancel !== null" title="Cancel session?" @close="pendingCancel = null">
+      <p class="pb-4">
+        This cancels the provisioning session for
+        <span class="font-mono">{{ pendingCancel }}</span> and records it as canceled in the provisioning log.
+        Use this when the device will never report back. This cannot be undone.
+      </p>
+      <div v-if="cancelError" role="alert" class="alert alert-error">{{ cancelError }}</div>
+      <div class="modal-action">
+        <button class="btn" @click="pendingCancel = null">Keep waiting</button>
+        <button class="btn btn-error" :disabled="canceling" @click="confirmCancel">Cancel session</button>
       </div>
-    </dialog>
+    </AppDialog>
   </div>
 </template>

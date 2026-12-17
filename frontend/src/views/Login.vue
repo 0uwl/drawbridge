@@ -13,6 +13,11 @@ const newPassword = ref('')
 const confirmPassword = ref('')
 const claimToken = ref('')
 
+function switchMode(next: 'login' | 'claim'): void {
+  mode.value = next
+  auth.error = null
+}
+
 async function submit(): Promise<void> {
   if (mode.value === 'reset') {
     if (newPassword.value !== confirmPassword.value) {
@@ -57,20 +62,24 @@ async function submit(): Promise<void> {
       <div class="card-body">
         <h1 class="card-title">Drawbridge</h1>
 
-        <div v-if="mode !== 'reset'" class="tabs tabs-boxed mb-2">
-          <a class="tab" :class="{ 'tab-active': mode === 'login' }" @click="mode = 'login'">Log in</a>
-          <a class="tab" :class="{ 'tab-active': mode === 'claim' }" @click="mode = 'claim'">Claim account</a>
+        <div v-if="mode !== 'reset'" role="group" aria-label="Form" class="tabs tabs-box mb-2">
+          <button type="button" class="tab" :class="{ 'tab-active': mode === 'login' }" :aria-pressed="mode === 'login'" @click="switchMode('login')">
+            Log in
+          </button>
+          <button type="button" class="tab" :class="{ 'tab-active': mode === 'claim' }" :aria-pressed="mode === 'claim'" @click="switchMode('claim')">
+            Claim account
+          </button>
         </div>
-        <div v-else class="alert alert-warning text-sm mb-2">Password reset required before continuing.</div>
+        <div v-else role="alert" class="alert alert-warning text-sm mb-2">Password reset required before continuing.</div>
 
         <form @submit.prevent="submit" class="flex flex-col gap-3">
           <label v-if="mode !== 'reset'" class="form-control">
             <span class="label-text">Username</span>
-            <input v-model="username" type="text" class="input input-bordered" required />
+            <input v-model.trim="username" type="text" class="input input-bordered" autocomplete="username" autocapitalize="none" spellcheck="false" required />
           </label>
           <label v-if="mode === 'claim'" class="form-control">
             <span class="label-text">Claim token</span>
-            <input v-model="claimToken" type="text" class="input input-bordered" required />
+            <input v-model.trim="claimToken" type="text" class="input input-bordered" autocomplete="off" spellcheck="false" required />
           </label>
           <label v-if="mode !== 'reset'" class="form-control">
             <span class="label-text">{{ mode === 'login' ? 'Password' : 'New password' }}</span>
@@ -79,21 +88,22 @@ async function submit(): Promise<void> {
               type="password"
               class="input input-bordered"
               required
+              :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
               :minlength="mode === 'claim' ? 8 : undefined"
             />
           </label>
           <label v-if="mode === 'reset'" class="form-control">
             <span class="label-text">New password</span>
-            <input v-model="newPassword" type="password" class="input input-bordered" required minlength="8" />
+            <input v-model="newPassword" type="password" class="input input-bordered" autocomplete="new-password" required minlength="8" />
           </label>
           <label v-if="mode !== 'login'" class="form-control">
             <span class="label-text">Confirm password</span>
-            <input v-model="confirmPassword" type="password" class="input input-bordered" required minlength="8" />
+            <input v-model="confirmPassword" type="password" class="input input-bordered" autocomplete="new-password" required minlength="8" />
           </label>
 
-          <div v-if="auth.error" class="alert alert-error text-sm">{{ auth.error }}</div>
+          <div v-if="auth.error" role="alert" class="alert alert-error text-sm">{{ auth.error }}</div>
 
-          <button type="submit" class="btn btn-primary mt-2" :class="{ loading: auth.loading }" :disabled="auth.loading">
+          <button type="submit" class="btn btn-primary mt-2" :disabled="auth.loading">
             {{ mode === 'login' ? 'Log in' : mode === 'claim' ? 'Set password' : 'Set new password' }}
           </button>
         </form>

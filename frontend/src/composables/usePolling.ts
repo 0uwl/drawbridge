@@ -6,13 +6,27 @@ import { onMounted, onUnmounted } from 'vue'
 // a human watching the page, without the server-side broadcast machinery
 // push would need. Pauses while the tab isn't visible so a forgotten
 // background tab doesn't poll forever.
-export function usePolling(callback: () => void, intervalMs: number): void {
+//
+// A tick is skipped while the previous one is still pending, so a slow
+// server doesn't pile up requests (or answers arriving out of order).
+export function usePolling(callback: () => unknown, intervalMs: number): void {
   let timer: ReturnType<typeof setInterval> | null = null
+  let pending = false
+
+  async function tick(): Promise<void> {
+    if (pending) return
+    pending = true
+    try {
+      await callback()
+    } finally {
+      pending = false
+    }
+  }
 
   function start(): void {
     if (timer !== null) return
-    callback()
-    timer = setInterval(callback, intervalMs)
+    tick()
+    timer = setInterval(tick, intervalMs)
   }
 
   function stop(): void {
