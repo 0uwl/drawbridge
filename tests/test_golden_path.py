@@ -1,5 +1,4 @@
-"""End-to-end golden-path integration test per alpha.md step 8's manual
-verification pass: register a device, simulate its ZTP phone-home and
+"""End-to-end golden-path integration test: register a device, simulate its ZTP phone-home and
 completion report, confirm the log records it, then remove the device.
 Each individual step already has focused coverage elsewhere (test_lease_api.py,
 test_devices_api.py, test_settings_api.py) — this test instead asserts the

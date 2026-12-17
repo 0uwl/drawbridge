@@ -20,8 +20,9 @@ Two roles: `admin` and `operator`. Operators can do everything except manage
 other accounts — they have no access to `/api/users`. Only admins can create
 accounts, change roles, or delete accounts.
 
-**First admin** — bootstrapped on first startup (see
-[decisions.md](decisions.md) / `alpha.md`): username `admin`, password
+### First admin
+
+Bootstrapped on first startup (see [decisions.md](decisions.md)): username `admin`, password
 sourced per "Bootstrap admin password sources" below.
 
 ### Bootstrap admin password sources
@@ -68,7 +69,9 @@ way to complete a reset when no session exists yet, and gating it on
 around the normal, session-based change-password flow for accounts that
 don't need one.
 
-**Subsequent accounts** — an admin creates a user with just a username and a
+### New accounts
+
+An admin creates a user with just a username and a
 role via `POST /api/users`. No password is set at creation time
 (`password_hash` stays `NULL`), and a single-use
 `claim_token` (`secrets.token_urlsafe(32)`) is generated and returned once in
@@ -83,6 +86,8 @@ with a known username won) — that race is now closed: claiming requires
 something out-of-band (the token, handed to the intended user by the admin
 who created the account), not just guessing or racing on the username.
 
+### Password changes and resets
+
 Once claimed, a user changes their own password later via
 `POST /api/auth/change-password` (requires their current password). An admin
 can also force a re-claim via `POST /api/users/<id>/reset-password`: it nulls
@@ -94,6 +99,8 @@ same path a brand-new account uses. This intentionally does **not** reuse
 once an admin has nulled it. `must_reset_password` is left untouched by this
 route, since `login()` already refuses a null `password_hash` before ever
 consulting that flag.
+
+### Password rules, rate limiting and logging
 
 All three password-entry endpoints (`claim`, `reset-password`,
 `change-password`) enforce a minimum password length of 8 characters.
@@ -113,7 +120,9 @@ deactivate-account control exists yet), Flask-Login refuses to establish a
 session, and the route now correctly returns `403 account_inactive` instead
 of a false "logged in" response.
 
-**Deletion** — an admin can delete any other account via `DELETE
+### Deletion
+
+An admin can delete any other account via `DELETE
 /api/users/<id>` without needing that user's password. Deleting or demoting
 (via `PUT /api/users/<id>`) the last remaining admin is rejected, so the
 system can never end up with zero admins.

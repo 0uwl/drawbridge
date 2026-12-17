@@ -175,7 +175,7 @@ def test_provision_request_includes_image_when_version_differs(client, app, devi
 def test_provision_request_denies_when_desired_version_has_no_mapped_image(client, app, device):
     # device.version (CURRENT_VERSION) has no ZTPFile mapped to it, and the
     # reported version differs — fail closed rather than proceed with
-    # config only (docs/decisions.md, "fail closed everywhere").
+    # config only (docs/decisions.md, "Version-based image mapping").
     response = _request(client, device.serial, version='17.0.0')
 
     assert response.status_code == 409

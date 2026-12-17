@@ -34,13 +34,16 @@ export const useDeviceLogsStore = defineStore('deviceLogs', {
     // rows newer than that, and prepends them — avoids re-fetching (and
     // re-rendering) the whole, potentially long-running list on every poll.
     async poll(): Promise<boolean> {
+      const serial = this.serial
       this.loading = true
       this.error = null
       try {
         const afterId = this.hasFetched ? this.entries[0]?.id : undefined
         const newEntries = await client.get<DeviceLogEntry[]>('/device-logs', {
-          params: { serial: this.serial, after_id: afterId },
+          params: { serial, after_id: afterId },
         })
+        // Switched device while this was in flight: these lines aren't its.
+        if (this.serial !== serial) return false
         this.entries = this.hasFetched ? [...newEntries, ...this.entries] : newEntries
         this.hasFetched = true
         return true
