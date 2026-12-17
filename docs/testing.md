@@ -16,6 +16,8 @@ What's covered, roughly by file:
   the served script against the app (urllib is routed into the Flask test
   client). Checks the provisioning log and the script's log lines end to
   end. Also checks that an unknown serial with no defaults changes nothing.
+- `test_install.py`: which release and image `install.sh` picks, with `curl`
+  and `podman` stubbed.
 - `test_ztp_api.py`: `/ztp.py` fills in the URL and syslog port, refuses an
   unsafe `Host` header, and serves valid Python.
 - `test_ztp_base.py`: the script's own logic with `urlopen` and IOS XE's

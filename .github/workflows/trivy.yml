@@ -1,0 +1,111 @@
+name: Trivy
+
+# Report-only: findings go to the Security tab and never fail a run.
+#
+# One job, one category, so every upload belongs to the same code scanning
+# configuration. Each upload lands on the ref its image was built from: a pull
+# request's merge ref, main, or a release tag. That matters for pull requests,
+# which GitHub compares against main's configurations.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, deliberately off the hour: on-the-hour crons queue behind
+    # everybody else's and GitHub drops scheduled runs it cannot start.
+    - cron: '17 6 * * 1'
+  # So the weekly scan can be run on demand instead of waited for.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    env:
+      SCHEDULED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Code events: scan the image this commit builds. Only amd64 -- findings
+      # are per-package, and both platforms install the same packages from the
+      # same Containerfile.
+      - if: env.SCHEDULED == 'false'
+        uses: docker/setup-buildx-action@v4
+      - if: env.SCHEDULED == 'false'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          load: true
+          tags: drawbridge:${{ github.sha }}
+          cache-from: type=gha,scope=drawbridge
+          cache-to: type=gha,scope=drawbridge,mode=max
+
+      # Schedule: rescan :latest for CVEs disclosed after it shipped -- what a
+      # `podman pull` of quadlet/drawbridge.container's image is actually running.
+      # The results go to the release tag the image was built from, read off
+      # the OCI labels the publish job sets, and replace that tag's last scan.
+      - if: env.SCHEDULED == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: env.SCHEDULED == 'true'
+        id: published
+        name: Pull the published image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:latest
+        run: |
+          # Before the first release there is nothing to scan, and that is not
+          # a failure.
+          if ! docker pull --quiet "$IMAGE" >/dev/null 2>&1; then
+            echo "::notice::No published :latest image yet -- nothing to scan."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          label() { docker inspect --format "{{index .Config.Labels \"$1\"}}" "$IMAGE"; }
+          {
+            echo "exists=true"
+            echo "image=$IMAGE"
+            # metadata-action strips the `v` from the tag for {{version}}.
+            echo "ref=refs/tags/v$(label org.opencontainers.image.version)"
+            echo "sha=$(label org.opencontainers.image.revision)"
+          } >> "$GITHUB_OUTPUT"
+
+      - if: env.SCHEDULED == 'false' || steps.published.outputs.exists == 'true'
+        name: Scan image for CVEs
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.published.outputs.image || format('drawbridge:{0}', github.sha) }}
+          format: sarif
+          exit-code: '0'
+          # The Debian base always carries CVEs with no patch available yet;
+          # listing them would bury the findings that can be acted on.
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'CRITICAL,HIGH,MEDIUM'
+          # Without this, trivy-action's SARIF formatter ignores `severity` and
+          # reports every fixable finding regardless of rating.
+          limit-severities-for-sarif: true
+          output: 'trivy-results.sarif'
+      # ref/sha are empty on code events, so the upload goes to the run's own
+      # ref.
+      - if: env.SCHEDULED == 'false' || steps.published.outputs.exists == 'true'
+        name: Report Trivy findings
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: 'trivy-results.sarif'
+          category: trivy-image
+          ref: ${{ steps.published.outputs.ref }}
+          sha: ${{ steps.published.outputs.sha }}

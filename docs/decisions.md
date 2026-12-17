@@ -133,10 +133,14 @@
   logs from it. The reset uses its own unauthenticated
   `/auth/reset-password` route, since no session exists yet at that point.
 
-- **`install.sh`'s curl one-liner fetches from `main`, not a release tag.**
-  `DRAWBRIDGE_REF` picks another branch or tag. Fine while there are no
-  releases. Once there are, point the `DRAWBRIDGE_REF` default and the README
-  one-liner at a tag so the install is reproducible; CI checks they match.
+- **Releases are tags on `main`; there is no `development` branch.** Keeping
+  two long-lived branches in sync caused large merge conflicts and slowed
+  down small changes. Images are built only from `v*` tags, so merging to
+  `main` never changes what users run.
+
+- **`install.sh` comes from `main` but installs the latest release.** It takes
+  the Quadlet unit from the release's tag, so the unit and the image match.
+  `DRAWBRIDGE_REF` pins another release tag.
 
 - **No message queue.** Every device interaction is a plain synchronous
   HTTP request.

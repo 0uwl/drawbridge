@@ -50,10 +50,10 @@ installed unit, create the data directories and start it. The script
 prints the exact commands, and [docs/deployment.md](docs/deployment.md) has
 the details.
 
-To install from another branch or tag, name it in both places:
+This installs the latest release. To install a specific one, name its tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/0uwl/drawbridge/development/install.sh | DRAWBRIDGE_REF=development bash
+curl -fsSL https://raw.githubusercontent.com/0uwl/drawbridge/main/install.sh | DRAWBRIDGE_REF=v0.4.0 bash
 ```
 
 [uninstall.sh](uninstall.sh) removes the container, the Quadlet unit, the
@@ -82,16 +82,20 @@ server with HMR) in a container; see [docs/frontend.md](docs/frontend.md).
 ### Branches and releases
 
 ```
-feature branch ──PR──> development ──release PR──> main
+feature branch ──PR──> main ──version tag──> image and GitHub release
 ```
 
-1. Branch from `development` and open a PR back into it. CI runs on the PR.
-2. Merging publishes the `:development` image. Try it on a test device.
-3. To release, open a PR from `development` into `main` and merge it with a
-   merge commit (not squash or rebase). That publishes `:latest`. Then tag
-   `main`.
-4. A workflow opens a PR from `main` back into `development`. Merge it, also
-   with a merge commit, before the next release.
+1. Branch from `main` and open a PR back into it. CI has to pass.
+2. Merging doesn't publish anything. Release when `main` is ready, by
+   tagging it:
 
-`main` only accepts PRs from `development`; a CI check fails for any other
-branch. Urgent fixes take the same route.
+   ```bash
+   git switch main && git pull
+   git tag v0.4.0 && git push origin v0.4.0
+   ```
+
+3. CI runs the tests, publishes the image as `:0.4.0`, `:0.4` and `:latest`,
+   and then creates the GitHub release.
+
+A tag with a hyphen, such as `v0.4.0-rc1`, is a prerelease. It only publishes
+`:0.4.0-rc1`, so you can try it on a test device without affecting users.

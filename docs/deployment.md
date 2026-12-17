@@ -29,8 +29,26 @@ systemctl --user daemon-reload && systemctl --user start drawbridge
 ```
 
 [uninstall.sh](../uninstall.sh) removes the container, the unit, the database
-and the uploaded files. To install from another branch or tag, set
-`DRAWBRIDGE_REF`; see the [README](../README.md).
+and the uploaded files.
+
+### Versions
+
+Images are only published for releases:
+
+| Image tag | Moves when |
+|---|---|
+| `:0.4.0` | Never |
+| `:0.4` | A new `v0.4.x` is released |
+| `:latest` | Any new full release |
+| `:0.4.0-rc1` | Never; prereleases don't move the other tags |
+
+`install.sh` installs the latest release, and the unit runs `:latest`. To pin
+a version or go back to an older one, set `DRAWBRIDGE_REF` to its tag, e.g.
+`DRAWBRIDGE_REF=v0.4.0` (see the [README](../README.md)), or change `Image=`
+in the installed unit. Back up the data directory before going back: an older
+version may not read a newer database.
+
+### Coming from the pod-based install
 
 If you're coming from the pod-based install, stop it and remove its units
 first, since the old nginx container holds port 8080. Your data directory
