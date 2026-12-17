@@ -26,6 +26,10 @@ updates:
       day: monday
     cooldown:
       default-days: 7
+    # vue-tsc doesn't support TypeScript 7 yet. Drop this once it does.
+    ignore:
+      - dependency-name: typescript
+        versions: ['>=7']
 
   # Base images in Containerfile. Moving to a new Python minor or Node major
   # is a deliberate change: ci.yml has to move with it.
