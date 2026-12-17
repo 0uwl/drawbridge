@@ -73,6 +73,33 @@ def test_get_device_logs_after_id_returns_only_newer_rows(app, logged_in_client)
     assert [e['id'] for e in payload] == [second.id]
 
 
+def test_get_device_logs_first_fetch_returns_only_newest_rows(app, logged_in_client, monkeypatch):
+    monkeypatch.setattr('drawbridge.api.device_logs.DEVICE_LOG_LIMIT', 2)
+    with app.app_context():
+        session = get_session()
+        for message in 'abc':
+            add_device_log_entry(session, serial='SN1', source='script', message=message)
+            session.commit()
+
+    payload = logged_in_client.get(f'{BASE}/device-logs').get_json()['payload']
+    assert [e['message'] for e in payload] == ['c', 'b']
+
+
+def test_get_device_logs_after_id_is_not_capped(app, logged_in_client, monkeypatch):
+    monkeypatch.setattr('drawbridge.api.device_logs.DEVICE_LOG_LIMIT', 1)
+    with app.app_context():
+        session = get_session()
+        first = add_device_log_entry(session, serial='SN1', source='script', message='a')
+        session.commit()
+        for message in 'bc':
+            add_device_log_entry(session, serial='SN1', source='script', message=message)
+            session.commit()
+        first_id = first.id
+
+    response = logged_in_client.get(f'{BASE}/device-logs', query_string={'after_id': first_id})
+    assert [e['message'] for e in response.get_json()['payload']] == ['c', 'b']
+
+
 # POST /api/v1/device-logs
 
 def test_post_device_log_known_device_persists_row(client, app, device):

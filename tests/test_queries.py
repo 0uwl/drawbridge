@@ -481,6 +481,14 @@ def test_list_device_logs_after_id_returns_only_newer_rows(session):
     assert [e.id for e in newer] == [second.id]
 
 
+def test_list_device_logs_limit_keeps_newest_rows(session):
+    for message in 'abc':
+        queries.add_device_log_entry(session, serial='SN1', source='script', message=message)
+        session.commit()
+
+    assert [e.message for e in queries.list_device_logs(session, limit=2)] == ['c', 'b']
+
+
 def test_list_device_logs_after_id_returns_empty_when_nothing_newer(session):
     entry = queries.add_device_log_entry(session, serial='SN1', source='script', message='a')
     session.commit()

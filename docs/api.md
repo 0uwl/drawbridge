@@ -61,7 +61,7 @@ from Settings. Responses:
 | GET | `/api/v1/devices/sessions/<serial>` | One active session |
 | DELETE | `/api/v1/devices/sessions/<serial>` | Cancel a session that will never finish (device died, script failed before reporting). Logs a `provision_canceled` event; a late report from the device then gets `404 device_not_active` |
 | GET | `/api/v1/log` | Provisioning log within the retention window |
-| GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first. `after_id` returns only rows newer than that id, for polling |
+| GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first. Without `after_id`, only the newest 500 rows. `after_id` returns every row newer than that id, for polling |
 | GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed. The version is taken from the optional `version` field or parsed from the filename (`422 version_required` if neither works). One image per version: `409 version_conflict` unless `replace=true` |
 | GET, POST | `/files/configs` | List / upload configs |
 | PUT | `/files/<type>/<filename>` | Update a file's stored sha256 |
