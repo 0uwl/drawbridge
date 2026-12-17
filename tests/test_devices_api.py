@@ -1,9 +1,21 @@
 import pytest
 
 from drawbridge.db import get_session
-from drawbridge.models import Device, ProvisioningSession, Setting
+from drawbridge.models import Device, DeviceLogEntry, ProvisioningLog, ProvisioningSession, Setting, ZTPFile
 
 BASE = '/api/v1'
+
+
+def _add_image_version(app, version: str, filename: str | None = None):
+    """Registers a ZTPFile image mapped to version, so tests can set a
+    Device.version that passes devices.py's server-side unknown_version
+    check (see drawbridge/api/devices.py, _validate_version)."""
+    filename = filename or f'image-{version}.bin'
+    with app.app_context():
+        session = get_session()
+        session.add(ZTPFile(file_type='image', filename=filename, size_bytes=1, sha256='a' * 64, version=version))
+        session.commit()
+    return filename
 
 
 @pytest.fixture()
@@ -80,22 +92,27 @@ def test_add_device_returns_200_with_serial_only(logged_in_client):
 
 
 def test_add_device_persists_to_db(app, logged_in_client):
+    _add_image_version(app, '17.9.1')
     logged_in_client.post(f'{BASE}/devices/', json={
         'serial': 'FJC2517X0AB',
         'mac': 'aa:bb:cc:dd:ee:ff',
         'description': 'Edge router',
-        'image': 'ios-xe-17.9.bin',
+        'version': '17.9.1',
         'config_file': 'spine.cfg',
-        'script': 'ztp-spine.py',
     })
     with app.app_context():
         d = get_session().get(Device, 'FJC2517X0AB')
         assert d is not None
         assert d.mac == 'aa:bb:cc:dd:ee:ff'
         assert d.description == 'Edge router'
-        assert d.image == 'ios-xe-17.9.bin'
+        assert d.version == '17.9.1'
         assert d.config_file == 'spine.cfg'
-        assert d.script == 'ztp-spine.py'
+
+
+def test_add_device_returns_422_for_unknown_version(logged_in_client):
+    response = logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'version': '99.9.9'})
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'unknown_version'
 
 
 def test_add_device_sets_added_by_to_current_user(app, logged_in_client, user):
@@ -105,17 +122,17 @@ def test_add_device_sets_added_by_to_current_user(app, logged_in_client, user):
         assert d.added_by == user.username
 
 
-def test_add_device_uses_default_image_when_not_provided(app, logged_in_client):
+def test_add_device_uses_default_version_when_not_provided(app, logged_in_client):
     with app.app_context():
         session = get_session()
-        session.add(Setting(key='default_image', value='ios-xe-default.bin'))
+        session.add(Setting(key='default_version', value='17.9.1'))
         session.commit()
 
     logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB'})
 
     with app.app_context():
         d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.image == 'ios-xe-default.bin'
+        assert d.version == '17.9.1'
 
 
 def test_add_device_uses_default_config_file_when_not_provided(app, logged_in_client):
@@ -131,43 +148,18 @@ def test_add_device_uses_default_config_file_when_not_provided(app, logged_in_cl
         assert d.config_file == 'default.cfg'
 
 
-def test_add_device_explicit_image_overrides_default(app, logged_in_client):
+def test_add_device_explicit_version_overrides_default(app, logged_in_client):
     with app.app_context():
         session = get_session()
-        session.add(Setting(key='default_image', value='ios-xe-default.bin'))
+        session.add(Setting(key='default_version', value='17.9.1'))
         session.commit()
+    _add_image_version(app, '17.12.1')
 
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'image': 'ios-xe-custom.bin'})
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'version': '17.12.1'})
 
     with app.app_context():
         d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.image == 'ios-xe-custom.bin'
-
-
-def test_add_device_uses_default_script_when_not_provided(app, logged_in_client):
-    with app.app_context():
-        session = get_session()
-        session.add(Setting(key='default_script', value='ztp-base.py'))
-        session.commit()
-
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB'})
-
-    with app.app_context():
-        d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.script == 'ztp-base.py'
-
-
-def test_add_device_explicit_script_overrides_default(app, logged_in_client):
-    with app.app_context():
-        session = get_session()
-        session.add(Setting(key='default_script', value='ztp-base.py'))
-        session.commit()
-
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'script': 'ztp-spine.py'})
-
-    with app.app_context():
-        d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.script == 'ztp-spine.py'
+        assert d.version == '17.12.1'
 
 
 def test_add_device_is_idempotent_on_serial(app, logged_in_client, device):
@@ -184,22 +176,25 @@ def test_add_device_is_idempotent_on_serial(app, logged_in_client, device):
     assert len(response.get_json()['payload']) == 1
 
 
-def test_reregistration_preserves_image_when_not_provided(app, logged_in_client):
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'image': 'ios-xe-17.9.bin'})
+def test_reregistration_preserves_version_when_not_provided(app, logged_in_client):
+    _add_image_version(app, '17.9.1')
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'version': '17.9.1'})
     logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'mac': 'aa:bb:cc:dd:ee:ff'})
 
     with app.app_context():
         d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.image == 'ios-xe-17.9.bin'
+        assert d.version == '17.9.1'
 
 
-def test_reregistration_updates_image_when_provided(app, logged_in_client):
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'image': 'ios-xe-17.9.bin'})
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'image': 'ios-xe-17.12.bin'})
+def test_reregistration_updates_version_when_provided(app, logged_in_client):
+    _add_image_version(app, '17.9.1')
+    _add_image_version(app, '17.12.1')
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'version': '17.9.1'})
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC2517X0AB', 'version': '17.12.1'})
 
     with app.app_context():
         d = get_session().get(Device, 'FJC2517X0AB')
-        assert d.image == 'ios-xe-17.12.bin'
+        assert d.version == '17.12.1'
 
 
 # GET /api/v1/devices/<serial>
@@ -221,6 +216,69 @@ def test_get_device_returns_device_payload(logged_in_client, device):
     payload = response.get_json()['payload']
     assert payload['serial'] == device.serial
     assert payload['mac'] == device.mac
+
+
+# PUT /api/v1/devices/<serial>
+
+def test_edit_device_returns_401_when_not_logged_in(client, device):
+    response = client.put(f'{BASE}/devices/{device.serial}', json={'description': 'Updated'})
+    assert response.status_code == 401
+
+
+def test_edit_device_returns_404_when_not_found(logged_in_client):
+    response = logged_in_client.put(f'{BASE}/devices/NOSUCHSERIAL', json={'description': 'Updated'})
+    assert response.status_code == 404
+    assert response.get_json()['error'] == 'device_not_found'
+
+
+def test_edit_device_does_not_create_a_new_device(app, logged_in_client):
+    logged_in_client.put(f'{BASE}/devices/NOSUCHSERIAL', json={'description': 'Updated'})
+    with app.app_context():
+        assert get_session().get(Device, 'NOSUCHSERIAL') is None
+
+
+def test_edit_device_updates_fields(app, logged_in_client, device):
+    _add_image_version(app, '17.12.1')
+    response = logged_in_client.put(f'{BASE}/devices/{device.serial}', json={
+        'mac': '11:22:33:44:55:66',
+        'description': 'Updated description',
+        'version': '17.12.1',
+        'config_file': 'edge.cfg',
+    })
+    assert response.status_code == 200
+    payload = response.get_json()['payload']
+    assert payload['mac'] == '11:22:33:44:55:66'
+    assert payload['description'] == 'Updated description'
+    assert payload['version'] == '17.12.1'
+    assert payload['config_file'] == 'edge.cfg'
+
+    with app.app_context():
+        d = get_session().get(Device, device.serial)
+        assert d.mac == '11:22:33:44:55:66'
+        assert d.description == 'Updated description'
+        assert d.version == '17.12.1'
+        assert d.config_file == 'edge.cfg'
+
+
+def test_edit_device_returns_422_for_unknown_version(logged_in_client, device):
+    response = logged_in_client.put(f'{BASE}/devices/{device.serial}', json={'version': '99.9.9'})
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'unknown_version'
+
+
+def test_edit_device_clears_fields_omitted_from_body(app, logged_in_client, device):
+    """PUT replaces the editable fields wholesale, same as the rest of this
+    API's PUT routes (e.g. settings/users) — it isn't a partial PATCH."""
+    logged_in_client.put(f'{BASE}/devices/{device.serial}', json={})
+    with app.app_context():
+        d = get_session().get(Device, device.serial)
+        assert d.mac is None
+        assert d.description is None
+
+
+def test_edit_device_does_not_change_serial(logged_in_client, device):
+    response = logged_in_client.put(f'{BASE}/devices/{device.serial}', json={'description': 'Updated'})
+    assert response.get_json()['payload']['serial'] == device.serial
 
 
 # DELETE /api/v1/devices/<serial>
@@ -252,6 +310,20 @@ def test_delete_device_removes_from_db(app, logged_in_client, device):
     logged_in_client.delete(f'{BASE}/devices/{device.serial}')
     with app.app_context():
         assert get_session().get(Device, device.serial) is None
+
+
+def test_delete_device_clears_device_logs(app, logged_in_client, device):
+    with app.app_context():
+        session = get_session()
+        session.add(DeviceLogEntry(serial=device.serial, source='script', message='provisioning started'))
+        session.commit()
+
+    response = logged_in_client.delete(f'{BASE}/devices/{device.serial}')
+    assert response.status_code == 200
+
+    with app.app_context():
+        remaining = get_session().query(DeviceLogEntry).filter_by(serial=device.serial).all()
+    assert remaining == []
 
 
 # GET /api/v1/devices/sessions
@@ -310,10 +382,9 @@ def test_cancel_session_returns_404_when_no_session(logged_in_client):
 
 
 def test_cancel_session_ends_it_logs_it_and_unblocks_delete(app, logged_in_client, client):
-    from drawbridge.models import ProvisioningLog, ProvisioningSession
-
-    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC0001', 'image': 'cat9k.bin'})
-    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001'})
+    _add_image_version(app, '17.12.1', 'cat9k.bin')
+    logged_in_client.post(f'{BASE}/devices/', json={'serial': 'FJC0001', 'version': '17.12.1'})
+    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001', 'version': '17.9.1'})
     assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 409
 
     response = logged_in_client.delete(f'{BASE}/devices/sessions/FJC0001')
@@ -331,3 +402,15 @@ def test_cancel_session_ends_it_logs_it_and_unblocks_delete(app, logged_in_clien
     late = client.put(f'{BASE}/provision-complete', json={'serial': 'FJC0001'})
     assert late.status_code == 404
     assert logged_in_client.delete(f'{BASE}/devices/FJC0001').status_code == 200
+
+
+def test_cancel_session_retains_device_logs(app, logged_in_client, active_session):
+    with app.app_context():
+        session = get_session()
+        session.add(DeviceLogEntry(serial=active_session.serial, source='script', message='stuck here'))
+        session.commit()
+
+    logged_in_client.delete(f'{BASE}/devices/sessions/{active_session.serial}')
+
+    with app.app_context():
+        assert get_session().query(DeviceLogEntry).filter_by(serial=active_session.serial).count() == 1

@@ -4,7 +4,7 @@ import { useAuthStore } from '../stores/auth'
 import { useFilesStore } from '../stores/files'
 import { useSettingsStore } from '../stores/settings'
 import { useUsersStore } from '../stores/users'
-import type { DefaultAssignment, FileType, UserCreatePayload } from '../types'
+import type { DefaultAssignment, UserCreatePayload } from '../types'
 
 const auth = useAuthStore()
 const settings = useSettingsStore()
@@ -31,15 +31,19 @@ async function saveTimeout(): Promise<void> {
   await settings.updateSessionTimeout(Number(timeoutInput.value))
 }
 
-const defaultsInput = reactive<DefaultAssignment>({ image: null, config_file: null, script: null })
-const defaultFields: { key: keyof DefaultAssignment; label: string; type: FileType }[] = [
-  { key: 'image', label: 'Image', type: 'image' },
-  { key: 'config_file', label: 'Config', type: 'config' },
-  { key: 'script', label: 'Script', type: 'script' },
-]
-function filesOfType(type: FileType): string[] {
-  return files.items.filter((f) => f.file_type === type).map((f) => f.filename)
-}
+const defaultsInput = reactive<DefaultAssignment>({ version: null, config_file: null })
+const defaultFields = computed<{ key: keyof DefaultAssignment; label: string; options: string[] }[]>(() => [
+  {
+    key: 'version',
+    label: 'Version',
+    options: files.items.flatMap((f) => (f.file_type === 'image' && f.version ? [f.version] : [])),
+  },
+  {
+    key: 'config_file',
+    label: 'Config',
+    options: files.items.filter((f) => f.file_type === 'config').map((f) => f.filename),
+  },
+])
 async function saveDefaults(): Promise<void> {
   await settings.updateDefaults({ ...defaultsInput })
 }
@@ -127,7 +131,7 @@ async function submitChangePassword(): Promise<void> {
           <span class="label-text">{{ field.label }}</span>
           <select v-model="defaultsInput[field.key]" class="select select-bordered" :disabled="!isAdmin">
             <option :value="null">None</option>
-            <option v-for="name in filesOfType(field.type)" :key="name" :value="name">{{ name }}</option>
+            <option v-for="name in field.options" :key="name" :value="name">{{ name }}</option>
           </select>
         </label>
         <button type="submit" class="btn btn-primary" :disabled="!isAdmin || settings.loading">Save</button>

@@ -42,6 +42,6 @@ ENV FLASK_ENV=production
 EXPOSE 8080
 EXPOSE 10514/udp
 
-# /app/data (SQLite database) and /app/files (images/configs/scripts) are
+# /app/data (SQLite database) and /app/files (images/configs) are
 # mount points: bind-mount them at runtime, don't bake content in.
 CMD ["gunicorn", "drawbridge:create_app()", "-c", "drawbridge/gunicorn.conf.py"]

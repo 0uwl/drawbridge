@@ -5,16 +5,31 @@ import os
 import pytest
 
 from drawbridge.db import get_session
-from drawbridge.models import ProvisioningSession, ZTPFile
+from drawbridge.models import Device, ProvisioningSession, ZTPFile
 
 BASE = '/files'
-ROUTE_TYPE = {'images': 'image', 'configs': 'config', 'scripts': 'script'}
+ROUTE_TYPE = {'images': 'image', 'configs': 'config'}
+
+_UNSET = object()
 
 
-def upload(client, route, filename, content=b'test content', sha256=None):
+def upload(client, route, filename, content=b'test content', sha256=None, version=_UNSET, replace=None):
     data = {'file': (io.BytesIO(content), filename)}
     if sha256 is not None:
         data['sha256'] = sha256
+    if route == 'images':
+        # Most tests here don't care about version resolution at all — default
+        # to the filename itself (an arbitrary but per-filename-unique string,
+        # no X.X.X format enforced server-side) so unrelated uploads never
+        # collide on the 1:1 version->image mapping. Tests that actually
+        # exercise parsing/conflict behavior pass version=None (opt out
+        # entirely) or an explicit version.
+        if version is _UNSET:
+            version = filename
+        if version is not None:
+            data['version'] = version
+    if replace is not None:
+        data['replace'] = replace
     return client.post(
         f'{BASE}/{route}',
         data=data,
@@ -37,13 +52,13 @@ def active_session(app):
 
 # --- GET /files/<type> — list ---
 
-@pytest.mark.parametrize('route', ['images', 'configs', 'scripts'])
+@pytest.mark.parametrize('route', ['images', 'configs'])
 def test_list_returns_401_when_not_logged_in(client, route):
     response = client.get(f'{BASE}/{route}')
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize('route', ['images', 'configs', 'scripts'])
+@pytest.mark.parametrize('route', ['images', 'configs'])
 def test_list_returns_empty_list_when_no_files(logged_in_client, route):
     response = logged_in_client.get(f'{BASE}/{route}')
     assert response.status_code == 200
@@ -59,10 +74,9 @@ def test_list_images_returns_uploaded_images(logged_in_client):
     assert {f['filename'] for f in payload} == {'ios-xe-17.9.bin', 'ios-xe-17.12.bin'}
 
 
-def test_list_images_does_not_include_configs_or_scripts(logged_in_client):
+def test_list_images_does_not_include_configs(logged_in_client):
     upload(logged_in_client, 'images', 'firmware.bin')
     upload(logged_in_client, 'configs', 'spine.cfg')
-    upload(logged_in_client, 'scripts', 'ztp.py')
     response = logged_in_client.get(f'{BASE}/images')
     payload = response.get_json()['payload']
     assert len(payload) == 1
@@ -71,13 +85,13 @@ def test_list_images_does_not_include_configs_or_scripts(logged_in_client):
 
 # --- POST /files/<type> — upload ---
 
-@pytest.mark.parametrize('route', ['images', 'configs', 'scripts'])
+@pytest.mark.parametrize('route', ['images', 'configs'])
 def test_upload_returns_401_when_not_logged_in(client, route):
     response = upload(client, route, 'file.bin')
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize('route', ['images', 'configs', 'scripts'])
+@pytest.mark.parametrize('route', ['images', 'configs'])
 def test_upload_returns_422_when_no_file_in_request(logged_in_client, route):
     response = logged_in_client.post(
         f'{BASE}/{route}',
@@ -91,7 +105,6 @@ def test_upload_returns_422_when_no_file_in_request(logged_in_client, route):
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_upload_returns_201_for_valid_file(logged_in_client, route, filename):
     response = upload(logged_in_client, route, filename)
@@ -99,9 +112,8 @@ def test_upload_returns_201_for_valid_file(logged_in_client, route, filename):
 
 
 @pytest.mark.parametrize('route,filename', [
-    ('images',  'firmware.py'),   # script extension rejected by image endpoint
+    ('images',  'firmware.cfg'),  # config extension rejected by image endpoint
     ('configs', 'config.bin'),    # image extension rejected by config endpoint
-    ('scripts', 'script.cfg'),    # config extension rejected by script endpoint
 ])
 def test_upload_returns_422_for_wrong_extension(logged_in_client, route, filename):
     response = upload(logged_in_client, route, filename)
@@ -140,18 +152,6 @@ def test_upload_config_persists_db_record(app, logged_in_client):
         assert f.sha256 == hashlib.sha256(content).hexdigest()
 
 
-def test_upload_script_persists_db_record(app, logged_in_client):
-    content = b'import cli\ncli.execute("show version")'
-    upload(logged_in_client, 'scripts', 'ztp.py', content)
-    with app.app_context():
-        f = get_session().get(ZTPFile, ('script', 'ztp.py'))
-        assert f is not None
-        assert f.file_type == 'script'
-        assert f.filename == 'ztp.py'
-        assert f.size_bytes == len(content)
-        assert f.sha256 == hashlib.sha256(content).hexdigest()
-
-
 def test_upload_image_writes_to_images_subdir(app, logged_in_client):
     upload(logged_in_client, 'images', 'firmware.bin')
     assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'images', 'firmware.bin'))
@@ -160,11 +160,6 @@ def test_upload_image_writes_to_images_subdir(app, logged_in_client):
 def test_upload_config_writes_to_configs_subdir(app, logged_in_client):
     upload(logged_in_client, 'configs', 'spine.cfg')
     assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'configs', 'spine.cfg'))
-
-
-def test_upload_script_writes_to_scripts_subdir(app, logged_in_client):
-    upload(logged_in_client, 'scripts', 'ztp.py')
-    assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'scripts', 'ztp.py'))
 
 
 def test_upload_records_uploaded_by(app, logged_in_client, user):
@@ -185,7 +180,6 @@ def test_upload_image_does_not_appear_in_config_listing(logged_in_client):
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_upload_with_correct_sha256_succeeds(app, logged_in_client, route, filename):
     content = b'test content'
@@ -201,7 +195,6 @@ def test_upload_with_correct_sha256_succeeds(app, logged_in_client, route, filen
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_upload_with_wrong_sha256_returns_422(app, logged_in_client, route, filename):
     content = b'test content'
@@ -217,12 +210,75 @@ def test_upload_with_wrong_sha256_returns_422(app, logged_in_client, route, file
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_upload_with_malformed_sha256_returns_422(logged_in_client, route, filename):
     response = upload(logged_in_client, route, filename, sha256='not-a-hash')
     assert response.status_code == 422
     assert response.get_json()['error'] == 'invalid_hash'
+
+
+# --- POST /files/images — version parsing / 1:1 mapping ---
+
+def test_upload_image_parses_version_from_filename(app, logged_in_client):
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.9.1.SPA.bin', version=None)
+    assert response.status_code == 201
+    with app.app_context():
+        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.9.1.SPA.bin'))
+        assert f.version == '17.9.1'
+
+
+def test_upload_image_returns_422_when_version_unparseable_and_not_supplied(logged_in_client):
+    response = upload(logged_in_client, 'images', 'firmware.bin', version=None)
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'version_required'
+
+
+def test_upload_image_explicit_version_overrides_parsed_value(app, logged_in_client):
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.9.1.SPA.bin', version='99.0.0')
+    assert response.status_code == 201
+    with app.app_context():
+        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.9.1.SPA.bin'))
+        assert f.version == '99.0.0'
+
+
+def test_upload_config_ignores_version_field(app, logged_in_client):
+    """Configs have no version concept — the field is silently a no-op
+    there, not an error, since the upload() helper only attaches it for
+    the images route."""
+    response = upload(logged_in_client, 'configs', 'spine.cfg')
+    assert response.status_code == 201
+    with app.app_context():
+        f = get_session().get(ZTPFile, ('config', 'spine.cfg'))
+        assert f.version is None
+
+
+def test_upload_image_returns_409_on_version_conflict(logged_in_client):
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
+    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1')
+    assert response.status_code == 409
+    assert response.get_json()['error'] == 'version_conflict'
+
+
+def test_upload_image_version_conflict_leaves_existing_mapping_untouched(app, logged_in_client):
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1')
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'ios-xe-a.bin')) is not None
+        assert get_session().get(ZTPFile, ('image', 'ios-xe-b.bin')) is None
+
+
+def test_upload_image_replace_true_supersedes_existing_mapping(app, logged_in_client):
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
+    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1', replace='true')
+    assert response.status_code == 201
+
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'ios-xe-a.bin')) is None
+        f = get_session().get(ZTPFile, ('image', 'ios-xe-b.bin'))
+        assert f is not None
+        assert f.version == '17.9.1'
+    assert not os.path.exists(os.path.join(app.config['FILES_PATH'], 'images', 'ios-xe-a.bin'))
+    assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'images', 'ios-xe-b.bin'))
 
 
 # --- GET /files/<type>/<filename> — serve ---
@@ -243,15 +299,6 @@ def test_serve_config_is_accessible_with_active_session(app, client, logged_in_c
     assert response.data == content
 
 
-def test_serve_script_is_accessible_without_auth_or_session(app, client, logged_in_client):
-    """Devices download files without credentials or a provisioning session."""
-    content = b'import cli\ncli.execute("show version")'
-    upload(logged_in_client, 'scripts', 'ztp.py', content)
-    response = client.get(f'{BASE}/scripts/ztp.py')
-    assert response.status_code == 200
-    assert response.data == content
-
-
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
@@ -261,12 +308,6 @@ def test_serve_is_accessible_without_auth_or_session(client, logged_in_client, r
     response = client.get(f'{BASE}/{route}/{filename}')
     assert response.status_code == 200
     assert response.data == b'test content'
-
-
-def test_serve_returns_404_for_missing_script(client):
-    response = client.get(f'{BASE}/scripts/nonexistent.py')
-    assert response.status_code == 404
-    assert response.get_json()['error'] == 'file_not_found'
 
 
 @pytest.mark.parametrize('route,filename', [
@@ -279,7 +320,7 @@ def test_serve_returns_404_for_missing_file_with_active_session(client, active_s
     assert response.get_json()['error'] == 'file_not_found'
 
 
-@pytest.mark.parametrize('route', ['images', 'configs', 'scripts'])
+@pytest.mark.parametrize('route', ['images', 'configs'])
 @pytest.mark.parametrize('escaped_path', [
     '../../main.py',
     '..%2f..%2fmain.py',
@@ -304,7 +345,6 @@ def test_serve_rejects_path_traversal_attempts(client, active_session, route, es
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_delete_returns_401_when_not_logged_in(client, route, filename):
     response = client.delete(f'{BASE}/{route}/{filename}')
@@ -345,11 +385,48 @@ def test_deleted_file_is_no_longer_served(client, logged_in_client, active_sessi
 
 
 def test_delete_only_removes_file_of_matching_type(app, logged_in_client):
-    """Deleting a config must not touch the images or scripts subdirectories."""
+    """Deleting a config must not touch the images subdirectory."""
     upload(logged_in_client, 'images', 'firmware.bin')
     upload(logged_in_client, 'configs', 'spine.cfg')
     logged_in_client.delete(f'{BASE}/configs/spine.cfg')
     assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'images', 'firmware.bin'))
+
+
+# --- DELETE /files/images/<filename> — in-use warning (docs/decisions.md) ---
+
+def test_delete_image_in_use_by_allowlist_returns_409_without_confirm(app, logged_in_client):
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    with app.app_context():
+        session = get_session()
+        session.add(Device(serial='SN1', version='17.9.1', added_by='operator'))
+        session.commit()
+
+    response = logged_in_client.delete(f'{BASE}/images/firmware.bin')
+    assert response.status_code == 409
+    assert response.get_json()['error'] == 'image_in_use'
+
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'firmware.bin')) is not None
+
+
+def test_delete_image_in_use_with_confirm_true_succeeds(app, logged_in_client):
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    with app.app_context():
+        session = get_session()
+        session.add(Device(serial='SN1', version='17.9.1', added_by='operator'))
+        session.commit()
+
+    response = logged_in_client.delete(f'{BASE}/images/firmware.bin?confirm=true')
+    assert response.status_code == 200
+
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'firmware.bin')) is None
+
+
+def test_delete_image_not_in_use_succeeds_without_confirm(app, logged_in_client):
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    response = logged_in_client.delete(f'{BASE}/images/firmware.bin')
+    assert response.status_code == 200
 
 
 # --- PUT /files/<type>/<filename> — edit stored hash ---
@@ -359,7 +436,6 @@ VALID_HASH = 'a' * 64
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_put_hash_returns_401_when_not_logged_in(client, route, filename):
     response = client.put(f'{BASE}/{route}/{filename}', json={'sha256': VALID_HASH})
@@ -382,7 +458,6 @@ def test_put_hash_returns_422_for_malformed_hash(logged_in_client):
 @pytest.mark.parametrize('route,filename', [
     ('images',  'firmware.bin'),
     ('configs', 'spine.cfg'),
-    ('scripts', 'ztp.py'),
 ])
 def test_put_hash_updates_db_record(app, logged_in_client, route, filename):
     upload(logged_in_client, route, filename)

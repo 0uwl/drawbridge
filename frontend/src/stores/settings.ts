@@ -16,7 +16,7 @@ interface SettingsState {
 export const useSettingsStore = defineStore('settings', {
   state: (): SettingsState => ({
     logRetentionDays: null,
-    defaults: { image: null, config_file: null, script: null },
+    defaults: { version: null, config_file: null },
     sessionTimeoutMinutes: null,
     loading: false,
     error: null,

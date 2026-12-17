@@ -5,14 +5,30 @@ from flask_login import current_user, login_required
 
 from drawbridge.db import get_session
 from drawbridge.queries import (
-    add_device, add_log_entry, delete_device, delete_provisioning_session, get_device, get_provisioning_session,
-    expire_stale_sessions, list_devices, list_sessions,
+    add_device,
+    add_log_entry,
+    delete_device,
+    delete_device_logs_by_serial,
+    delete_provisioning_session,
+    expire_stale_sessions,
+    get_device,
+    get_file_by_version,
+    get_provisioning_session,
+    list_devices,
+    list_sessions,
+    update_device,
 )
 from drawbridge.utils import error_response, success_response
 
 
-# NOTE: URL prefixes are defined and appended to the following routes when this blueprint is registered in main.py.
-#       They should not be defined here
+def _validate_version(session, version: str | None):
+    """Returns an error response if version is set but no image is mapped
+    to it, else None. version is chosen from a dropdown of existing image
+    versions on the frontend, but this is a public-ish admin API, so it's
+    validated server-side too — see docs/decisions.md."""
+    if version and get_file_by_version(session, 'image', version) is None:
+        return error_response(f"No image is mapped to version '{version}'", 'unknown_version', code=422)
+    return None
 
 def create_blueprint():
     bp = Blueprint(name='devices', import_name= __name__)
@@ -31,23 +47,28 @@ def create_blueprint():
                 if serial is None:
                     return error_response('Request body is missing required parameter serial', 'missing_parameter', code=422)
                 session = get_session()
+                version = data.get('version')
+                config_file = data.get('config_file')
+                mac = data.get('mac')
+                description = data.get('description')
+                if err := _validate_version(session, version):
+                    return err
                 add_device(
                     session,
                     serial=serial,
-                    mac=data.get('mac'),
-                    description=data.get('description'),
-                    image=data.get('image'),
-                    config_file=data.get('config_file'),
-                    script=data.get('script'),
+                    mac=mac,
+                    description=description,
+                    version=version,
+                    config_file=config_file,
                     added_by=current_user.username,
                 )
                 session.commit()
-                return success_response(f'{serial} added')
+                return success_response(f"Device '{serial}' added by {current_user.username}. Version={version}. Config={config_file}. MAC={mac}. Description={description}")
             case _:
                 return error_response('Method not allowed', 'method_not_allowed', code=405, silent=True)
 
 
-    @bp.route('/<string:serial>', methods=['GET', 'DELETE'])
+    @bp.route('/<string:serial>', methods=['GET', 'PUT', 'DELETE'])
     @login_required
     def device_actions(serial: str):
         session = get_session()
@@ -57,7 +78,36 @@ def create_blueprint():
 
         match (request.method):
             case 'GET':
-                return success_response(f'{serial} delivered', payload=device.as_dict(), level=logging.DEBUG)
+                return success_response(f"Device '{serial}' delivered", payload=device.as_dict(), level=logging.DEBUG)
+
+            case 'PUT':
+                data = request.get_json(silent=True) or {}
+                version = data.get('version')
+                config_file = data.get('config_file')
+                mac = data.get('mac')
+                description = data.get('description')
+                if err := _validate_version(session, version):
+                    return err
+                updated = update_device(
+                    session,
+                    serial,
+                    mac=mac,
+                    description=description,
+                    version=version,
+                    config_file=config_file,
+                )
+                session.commit()
+                message = f"Device '{serial}' updated."
+
+                if version is not None:
+                    message += f' Version = {version}.'
+                if config_file is not None:
+                    message += f' Config = {config_file}.'
+                if mac is not None:
+                    message += f' MAC = {mac}.'
+                if description is not None:
+                    message += f' Description = {description}.'
+                return success_response(message, payload=updated.as_dict() if updated is not None else None)
 
             case 'DELETE':
                 if get_provisioning_session(session, serial) is not None:
@@ -67,30 +117,35 @@ def create_blueprint():
                         code=409,
                     )
                 delete_device(session, serial)
+                # A device that's no longer allowlisted has nothing left for
+                # Drawbridge to track except its ProvisioningLog history —
+                # see docs/database.md, "Log Retention & Data Minimisation".
+                delete_device_logs_by_serial(session, serial)
                 session.commit()
-                return success_response(f'{serial} deleted')
+                return success_response(f"Device '{serial}' deleted by user {current_user.username}")
 
             case _:
                 return error_response('Method not allowed', 'method_not_allowed', code=405, silent=True)
 
     @bp.get('/sessions')
+    @login_required
+    def list_active_sessions():
+        db_session = get_session()
+        # Also done every minute in the background (session_reaper.py);
+        # doing it here keeps the list right when that isn't running, e.g.
+        # under the Flask dev server.
+        if expire_stale_sessions(db_session):
+            db_session.commit()
+        active_sessions = list_sessions(db_session)
+        return success_response('Returned active sessions', payload=[s.as_dict() for s in active_sessions], level=logging.DEBUG)
+
     @bp.get('/sessions/<string:serial>')
     @login_required
-    def sessions(serial=None):
-        db_session = get_session()
-        if serial is not None:
-            active = get_provisioning_session(db_session, serial)
-            if active is None:
-                return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
-            return success_response(f'Session for {serial}', payload=active.as_dict(), level=logging.DEBUG)
-        else:
-            # Also done every minute in the background (session_reaper.py);
-            # doing it here keeps the list right when that isn't running,
-            # e.g. under the Flask dev server.
-            if expire_stale_sessions(db_session):
-                db_session.commit()
-            active_sessions = list_sessions(db_session)
-            return success_response('Returned active sessions', payload=[s.as_dict() for s in active_sessions], level=logging.DEBUG)
+    def get_active_session(serial: str):
+        active = get_provisioning_session(get_session(), serial)
+        if active is None:
+            return error_response(f'Session for {serial} not found', 'session_not_found', code=404)
+        return success_response(f'Returned session for {serial}', payload=active.as_dict(), level=logging.DEBUG)
 
     @bp.delete('/sessions/<string:serial>')
     @login_required

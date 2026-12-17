@@ -1,7 +1,8 @@
 """Built-in syslog receiver. The ZTP script points the device's syslog at
-Drawbridge while it provisions (see scripts/ztp-base.py), and each message
+Drawbridge while it provisions (see scripts/ztp_script.py), and each message
 is stored as a DeviceLogEntry, tagged with the serial of the provisioning
-session whose IP it came from.
+session whose IP it came from. Install/reboot messages also update that
+session's state (see device_events.py).
 
 Runs inside the single Gunicorn worker as a gevent UDP server, started from
 the post_worker_init hook in gunicorn.conf.py, so it shares the app's
@@ -31,6 +32,7 @@ def parse_message(data: bytes) -> str | None:
 
 
 def record_message(session_factory, ip: str, data: bytes) -> None:
+    from drawbridge.device_events import detect_state
     from drawbridge.queries import add_device_log_entry, find_active_session_by_ip, touch_session
 
     message = parse_message(data)
@@ -41,6 +43,9 @@ def record_message(session_factory, ip: str, data: bytes) -> None:
     try:
         active = find_active_session_by_ip(session, ip)
         touch_session(active)
+        state = detect_state(message)
+        if active is not None and state is not None:
+            active.state = state
         add_device_log_entry(
             session, serial=active.serial if active else None, source='syslog', message=message,
         )

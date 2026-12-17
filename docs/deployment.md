@@ -28,6 +28,39 @@ mkdir -p ~/.local/share/drawbridge/{data,files}
 systemctl --user daemon-reload && systemctl --user start drawbridge
 ```
 
+[uninstall.sh](../uninstall.sh) removes the container, the unit, the database
+and the uploaded files.
+
+### Versions
+
+Images are only published for releases:
+
+| Image tag | Moves when |
+|---|---|
+| `:0.4.0` | Never |
+| `:0.4` | A new `v0.4.x` is released |
+| `:latest` | Any new full release |
+| `:0.4.0-rc1` | Never; prereleases don't move the other tags |
+
+`install.sh` installs the latest release, and the unit runs `:latest`. To pin
+a version or go back to an older one, set `DRAWBRIDGE_REF` to its tag, e.g.
+`DRAWBRIDGE_REF=v0.4.0` (see the [README](../README.md)), or change `Image=`
+in the installed unit. Back up the data directory before going back: an older
+version may not read a newer database.
+
+### Coming from the pod-based install
+
+If you're coming from the pod-based install, stop it and remove its units
+first, since the old nginx container holds port 8080. Your data directory
+stays as it is:
+
+```bash
+systemctl --user stop drawbridge-pod.service
+cd ~/.config/containers/systemd
+rm -f drawbridge.pod drawbridge-{rsyslog,bootstrap,nginx}.container
+systemctl --user daemon-reload
+```
+
 To keep it running after you log out, enable lingering once:
 `loginctl enable-linger $USER`.
 
@@ -53,8 +86,8 @@ log once (`journalctl --user -u drawbridge`); see
   `gunicorn "drawbridge:create_app()" -c drawbridge/gunicorn.conf.py`: one
   gevent worker on `0.0.0.0:$DRAWBRIDGE_PORT` (default 8080), plus the
   built-in syslog receiver on UDP `$SYSLOG_LISTEN_PORT` (default 10514).
-- `/app/data` (SQLite database) and `/app/files` (images, configs,
-  scripts) are bind mounts. The rest of the filesystem is read-only at
+- `/app/data` (SQLite database) and `/app/files` (images, configs)
+  are bind mounts. The rest of the filesystem is read-only at
   runtime, with a tmpfs on `/tmp`.
 
 The Quadlet unit (`quadlet/drawbridge.container`) publishes `8080/tcp`
@@ -141,14 +174,13 @@ podman manifest push drawbridge-manifest <registry>/drawbridge:latest
 | `SYSLOG_PORT` | `514` | Syslog port the ZTP script tells devices to send to, i.e. the host side of the published UDP port |
 | `DATABASE_PATH` | `/app/data/drawbridge.db` | SQLite database file |
 | `SQLITE_BUSY_TIMEOUT_MS` | `1000` | Per-connection `PRAGMA busy_timeout`; see [database.md](database.md) |
-| `FILES_PATH` | `/app/files` | Root for uploaded files; `images/`, `configs/` and `scripts/` are created on startup |
-| `ZTP_SCRIPT_PATH` | `scripts/ztp-base.py` in the app | Template served at `/ztp.py`. `{{DRAWBRIDGE_URL}}` and `{{SYSLOG_PORT}}` in it are filled in per request |
+| `FILES_PATH` | `/app/files` | Root for uploaded files; `images/` and `configs/` are created on startup |
+| `ZTP_SCRIPT_PATH` | `scripts/ztp_script.py` in the app | Template served at `/ztp.py`. `{{DRAWBRIDGE_URL}}` and `{{SYSLOG_PORT}}` in it are filled in per request |
 | `LOG_LEVEL` | `INFO` | `TRACE`/`DEBUG`/`INFO`/`WARNING`/`ERROR`. `TRACE` also logs every successful API response with the user and IP |
 | `SESSION_TIMEOUT_MINUTES` | `60` | Seeds the session timeout on first run only; change it later in Settings. Minutes without contact from a device before its provisioning session ends as timed out. `0` = never |
 | `LOG_RETENTION_DAYS` | `30` | Seeds the retention setting on first run only; change it later in Settings. `indefinite` disables purging |
-| `DEFAULT_IMAGE` | none | Seeds the default image on first run only; change it later in Settings. Unregistered devices get the defaults, and newly registered devices without an assignment start with them |
+| `DEFAULT_VERSION` | none | Seeds the default version on first run only; change it later in Settings. Unregistered devices get the defaults, and newly registered devices without an assignment start with them |
 | `DEFAULT_CONFIG_FILE` | none | Same, for the config |
-| `DEFAULT_SCRIPT` | none | Same, for the script |
 | `ADMIN_PASSWORD` | none | Initial `admin` password on first run. Forces a reset on first login, since it sits in plaintext. If neither this nor a credential is set, a random password is printed once |
 | `CREDENTIALS_DIRECTORY` | set by systemd | If it contains `admin_password` on first run, that becomes the initial `admin` password, without a forced reset; see below |
 | `FLASK_DEBUG` | `0` | `1` only in local development |

@@ -12,6 +12,7 @@ from drawbridge.queries import (
     delete_user,
     get_default_assignment,
     get_file,
+    get_file_by_version,
     get_session_timeout_minutes,
     get_setting,
     get_user_by_id,
@@ -179,7 +180,7 @@ def create_blueprint():
     @bp.get('/settings/defaults')
     @login_required
     def get_defaults():
-        """Image/config/script handed to a serial that isn't registered."""
+        """Version/config handed to a serial that isn't registered."""
         session = get_session()
         defaults = get_default_assignment(session) or {key: None for key in _DEFAULT_KEYS}
         return success_response('Returned defaults', payload=defaults, level=logging.DEBUG)
@@ -187,19 +188,21 @@ def create_blueprint():
     @bp.put('/settings/defaults')
     @admin_required
     def put_defaults():
-        """Sets any of image/config_file/script. An empty string or null
+        """Sets version and/or config_file. An empty string or null
         clears that default; a key that's left out is unchanged."""
         data = request.get_json(silent=True) or {}
         session = get_session()
 
-        for key, (setting_key, file_type) in _DEFAULT_KEYS.items():
+        for key, setting_key in _DEFAULT_KEYS.items():
             if key not in data:
                 continue
             value = data[key] or ''
             if not isinstance(value, str):
-                return error_response(f'{key} must be a filename or empty', 'invalid_request', code=422)
-            if value and get_file(session, file_type, value) is None:
-                return error_response(f'No {file_type} named {value}', 'file_not_found', code=422)
+                return error_response(f'{key} must be a string or empty', 'invalid_request', code=422)
+            if value and key == 'version' and get_file_by_version(session, 'image', value) is None:
+                return error_response(f"No image is mapped to version '{value}'", 'unknown_version', code=422)
+            if value and key == 'config_file' and get_file(session, 'config', value) is None:
+                return error_response(f'No config named {value}', 'file_not_found', code=422)
             set_setting(session, setting_key, value, updated_by=current_user.username)
 
         session.commit()
@@ -209,11 +212,10 @@ def create_blueprint():
     return bp
 
 
-# Default assignment key -> (Setting key, file type it must name).
+# Default assignment key -> Setting key.
 _DEFAULT_KEYS = {
-    'image': ('default_image', 'image'),
-    'config_file': ('default_config_file', 'config'),
-    'script': ('default_script', 'script'),
+    'version': 'default_version',
+    'config_file': 'default_config_file',
 }
 
 

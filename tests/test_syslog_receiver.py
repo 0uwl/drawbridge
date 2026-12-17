@@ -46,6 +46,21 @@ def test_record_message_leaves_serial_empty_without_a_session(app):
     assert rows[0].serial is None
 
 
+def test_record_message_updates_session_state(app):
+    with app.app_context():
+        session = get_session()
+        session.add(ProvisioningSession(serial='SN1', ip='192.168.100.15', state='lease_approved'))
+        session.commit()
+
+    syslog_receiver.record_message(
+        app.extensions['db_session_factory'], '192.168.100.15',
+        b'<189>%INSTALL-5-INSTALL_COMPLETED_INFO: Completed install activate',
+    )
+
+    with app.app_context():
+        assert get_session().get(ProvisioningSession, 'SN1').state == 'rebooting'
+
+
 def test_server_stores_datagrams_sent_over_udp(app):
     server = syslog_receiver.start(app, host='127.0.0.1', port=0)
     try:

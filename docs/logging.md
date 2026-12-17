@@ -28,14 +28,24 @@ engine and needs no extra process, supervisor or container.
 - The sender's IP is matched against active `ProvisioningSession` rows
   (`queries.find_active_session_by_ip`); if one matches, the row gets that
   session's serial, otherwise the serial stays empty.
+- The message is checked for install/reboot events that change the session's
+  state (next section).
 - Set `SYSLOG_LISTEN_PORT=0` to turn the receiver off.
 
 TCP syslog isn't supported. UDP is what the script configures and what
 every IOS XE release supports.
 
+## Provisioning state
+
+`drawbridge/device_events.py` maps known message texts to a session state
+(`updating_software`, `rebooting`, `error`), for both syslog and script
+lines. Each vendor has its own list of triggers; only Cisco IOS XE has any
+today. The script can also set a state directly by sending `state` with a
+log line, which skips the matching.
+
 ## Script side
 
-`scripts/ztp-base.py`:
+`scripts/ztp_script.py`:
 
 - `configure_syslog(True)` runs
   `logging host <drawbridge-host> transport udp port <SYSLOG_PORT>` and
@@ -45,6 +55,7 @@ every IOS XE release supports.
 - `configure_syslog(False)` removes the `logging host` line again at the
   end, even if provisioning failed. Set `REMOVE_SYSLOG_HOST_WHEN_DONE = False`
   in the script to keep it.
+- `report_new_state()` sets the session state.
 - `log_to_server()` sends the progress lines. It's best-effort: a failure
   to log never stops provisioning.
 
@@ -57,4 +68,5 @@ as `ProvisioningLog`, lazily on insert (see [database.md](database.md)).
 
 `views/DeviceLogs.vue` (`stores/deviceLogs.ts`) at `/device-logs`,
 optionally filtered with `?serial=`. Clicking a row in the Sessions view
-opens it for that device.
+opens it for that device. It polls every few seconds and uses `after_id` to
+fetch only new rows.

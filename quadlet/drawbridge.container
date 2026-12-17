@@ -39,7 +39,7 @@ PublishPort=514:10514/udp
 
 # --- Required ---
 # /app/data holds the SQLite database, /app/files the uploaded
-# images/configs/scripts. %h is the invoking user's home directory. :Z
+# images/configs. %h is the invoking user's home directory. :Z
 # relabels for SELinux hosts and is harmless elsewhere.
 Volume=%h/.local/share/drawbridge/data:/app/data:Z
 Volume=%h/.local/share/drawbridge/files:/app/files:Z
@@ -81,9 +81,8 @@ Environment=SECRET_KEY=CHANGE_ME_use_openssl_rand_hex_32
 # value later in the Settings UI instead.
 #Environment=LOG_RETENTION_DAYS=30
 #Environment=SESSION_TIMEOUT_MINUTES=60
-#Environment=DEFAULT_IMAGE=
+#Environment=DEFAULT_VERSION=
 #Environment=DEFAULT_CONFIG_FILE=
-#Environment=DEFAULT_SCRIPT=
 
 # --- Optional ---
 # If neither this nor LoadCredential= under [Service] is set, a random

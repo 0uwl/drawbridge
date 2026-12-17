@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { ref } from 'vue'
 import { useSessionsStore } from '../stores/sessions'
 import DeviceTabs from '../components/DeviceTabs.vue'
 import { formatTimestamp } from '../utils/format'
+import { stateBadgeClass, formatStateLabel } from '../utils/provisioningStates'
+import { usePolling } from '../composables/usePolling'
 
 const sessions = useSessionsStore()
-onMounted(() => sessions.list())
+usePolling(() => sessions.list(), 4000)
 
-async function cancel(serial: string): Promise<void> {
-  if (!window.confirm(`Cancel the provisioning session for ${serial}? Use this when the device will never report back.`)) return
+const pendingCancel = ref<string | null>(null)
+
+async function confirmCancel(): Promise<void> {
+  const serial = pendingCancel.value
+  pendingCancel.value = null
+  if (serial === null) return
   await sessions.cancel(serial)
 }
 </script>
@@ -51,11 +57,11 @@ async function cancel(serial: string): Promise<void> {
             <td>{{ s.ip ?? '—' }}</td>
             <td>{{ s.image ?? '—' }}</td>
             <td>{{ s.config_file ?? '—' }}</td>
-            <td><span class="badge badge-info">{{ s.state }}</span></td>
+            <td><span class="badge" :class="stateBadgeClass(s.state)">{{ formatStateLabel(s.state) }}</span></td>
             <td :title="s.approved_at">{{ formatTimestamp(s.approved_at) }}</td>
             <td :title="s.last_seen_at">{{ formatTimestamp(s.last_seen_at) }}</td>
             <td>
-              <button class="btn btn-ghost btn-xs" @click.stop="cancel(s.serial)">Cancel</button>
+              <button class="btn btn-ghost btn-xs" @click.stop="pendingCancel = s.serial">Cancel</button>
             </td>
           </tr>
           <tr v-if="sessions.items.length === 0">
@@ -64,5 +70,21 @@ async function cancel(serial: string): Promise<void> {
         </tbody>
       </table>
     </div>
+
+    <!-- Cancel confirmation modal -->
+    <dialog class="modal" :open="pendingCancel !== null">
+      <div class="modal-box">
+        <h3 class="font-bold text-lg">Cancel session?</h3>
+        <p class="py-4">
+          This cancels the provisioning session for
+          <span class="font-mono">{{ pendingCancel }}</span> and records it as canceled in the provisioning log.
+          Use this when the device will never report back. This cannot be undone.
+        </p>
+        <div class="modal-action">
+          <button class="btn" @click="pendingCancel = null">Keep waiting</button>
+          <button class="btn btn-error" @click="confirmCancel">Cancel session</button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </template>

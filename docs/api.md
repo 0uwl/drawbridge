@@ -13,12 +13,12 @@ trusted network.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/ztp.py` | The base ZTP script, with the Drawbridge URL (from the request) and syslog port filled in. Point DHCP Option 67 here |
-| GET | `/api/v1/provision-request?serial=…&mac=…` | Asks what this device should get; see below |
+| GET | `/api/v1/provision-request?serial=…&version=…&mac=…` | Asks what this device should get; see below |
+| PUT, POST | `/api/v1/provision-request/facts` | Records what the device reports about itself on its active session. Body `{"serial", "model", "version"}`; only `serial` is required. `404 device_not_active` without a session |
 | PUT, POST | `/api/v1/provision-complete` | Reports the outcome. Body `{"serial", "event", "image", "config_file", "detail"}`; only `serial` is required. Writes a `ProvisioningLog` row and deletes the session |
-| PUT, POST | `/api/v1/device-logs` | One log line from the script. Body `{"serial", "message"}` |
+| PUT, POST | `/api/v1/device-logs` | One log line from the script. Body `{"serial", "message"}`, plus an optional `state` (one of `PROVISIONING_STATES`, otherwise `422 invalid_state`) to set on the session. Without it, the state is inferred from the message; see [logging.md](logging.md) |
 | GET | `/files/images/<filename>` | Download an image |
 | GET | `/files/configs/<filename>` | Download a config |
-| GET | `/files/scripts/<filename>` | Download an uploaded script |
 | GET | `/health` | Liveness check |
 
 The `PUT` routes parse the body as JSON whatever the `Content-Type`,
@@ -30,43 +30,48 @@ A plain `GET` with query-string parameters, since IOS XE's `copy` can't
 send a request body:
 
 ```
-GET /api/v1/provision-request?serial=FJC2517X0AB&mac=aa:bb:cc:dd:ee:ff
+GET /api/v1/provision-request?serial=FJC2517X0AB&version=17.9.1&mac=aa:bb:cc:dd:ee:ff
 ```
 
-`mac` is optional and only recorded. Responses:
+`version` is what the device runs now. `mac` is optional and only recorded.
 
-- `200` with `{"serial", "image", "config_file", "script", ...}`: the
-  device's own assignment if the serial is registered, otherwise the
-  defaults from Settings. A `ProvisioningSession` is created or refreshed
-  with the caller's IP.
-- `404 device_not_found`: not registered and no defaults set. The script
-  exits.
-- `422 missing_parameter`: no `serial`.
+The assignment comes from the first of these that exists: the device
+registered with that serial, the wildcard entry (serial `*`), the defaults
+from Settings. Responses:
+
+- `200` with `{"serial", "version", "image", "config_file", ...}`.
+  `version` is the desired version. `image` is the file to install, or
+  `null` if no version is assigned or the device already runs it. A
+  `ProvisioningSession` is created or refreshed with the caller's IP.
+- `404 device_not_found`: nothing assigned. The script exits.
+- `409 image_missing_for_version`: the desired version has no image, e.g.
+  because it was deleted. The script exits without applying the config.
+- `422 missing_parameter`: no `serial` or no `version`.
 
 ## Operator routes (login required)
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/v1/devices/` | List registered devices |
-| POST | `/api/v1/devices/` | Register a device (serial plus optional mac, description, image, config_file, script). Re-registering a serial updates it |
+| POST | `/api/v1/devices/` | Register a device (serial plus optional mac, description, version, config_file). `version` must match an uploaded image, otherwise `422 unknown_version`. Serial `*` is the wildcard entry. Re-registering a serial updates it |
 | GET | `/api/v1/devices/<serial>` | One device |
-| DELETE | `/api/v1/devices/<serial>` | Remove a device (refused while it's provisioning) |
+| PUT | `/api/v1/devices/<serial>` | Replace a device's mac, description, version and config_file. Omitted fields are cleared |
+| DELETE | `/api/v1/devices/<serial>` | Remove a device and its device logs (refused while it's provisioning) |
 | GET | `/api/v1/devices/sessions` | Devices provisioning right now |
 | GET | `/api/v1/devices/sessions/<serial>` | One active session |
 | DELETE | `/api/v1/devices/sessions/<serial>` | Cancel a session that will never finish (device died, script failed before reporting). Logs a `provision_canceled` event; a late report from the device then gets `404 device_not_active` |
 | GET | `/api/v1/log` | Provisioning log within the retention window |
-| GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first |
-| GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed |
+| GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first. `after_id` returns only rows newer than that id, for polling |
+| GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed. The version is taken from the optional `version` field or parsed from the filename (`422 version_required` if neither works). One image per version: `409 version_conflict` unless `replace=true` |
 | GET, POST | `/files/configs` | List / upload configs |
-| GET, POST | `/files/scripts` | List / upload scripts |
 | PUT | `/files/<type>/<filename>` | Update a file's stored sha256 |
-| DELETE | `/files/<type>/<filename>` | Delete a file |
+| DELETE | `/files/<type>/<filename>` | Delete a file. `409 image_in_use` if devices are assigned the image's version, unless `?confirm=true` |
 | GET | `/api/v1/settings/log-retention` | Retention in days, or `indefinite` |
 | PUT | `/api/v1/settings/log-retention` | Change it (admin) |
 | GET | `/api/v1/settings/session-timeout` | `{"session_timeout_minutes"}`: minutes without device contact before a session times out; `0` = never |
 | PUT | `/api/v1/settings/session-timeout` | Change it (admin). Non-negative integer |
-| GET | `/api/v1/settings/defaults` | `{"image", "config_file", "script"}` for unregistered devices |
-| PUT | `/api/v1/settings/defaults` | Change them (admin). Values must name uploaded files; `""` or `null` clears one, a missing key is unchanged |
+| GET | `/api/v1/settings/defaults` | `{"version", "config_file"}` for unregistered devices |
+| PUT | `/api/v1/settings/defaults` | Change them (admin). `version` must match an uploaded image and `config_file` an uploaded config; `""` or `null` clears one, a missing key is unchanged |
 | GET, POST | `/api/v1/users` | List / create accounts (admin). Creating returns a one-time claim token |
 | PUT, DELETE | `/api/v1/users/<id>` | Change role / delete (admin). The last admin can't be removed |
 | POST | `/api/v1/users/<id>/reset-password` | Make an account claim a new password (admin) |

@@ -14,31 +14,63 @@
 #
 # Runnable standalone (curl -fsSL .../install.sh | bash) as well as from a
 # repo checkout: when quadlet/drawbridge.container isn't next to this script
-# it's fetched from RAW_BASE.
+# it's fetched from the release being installed.
 set -euo pipefail
 
-IMAGE="ghcr.io/0uwl/drawbridge:latest"
-RAW_BASE="https://raw.githubusercontent.com/0uwl/drawbridge/main"
+REPO="0uwl/drawbridge"
+
+# Installs the latest release by default. Set DRAWBRIDGE_REF to a release tag
+# to pin that version instead, on the bash side of the pipe:
+#   curl -fsSL https://raw.githubusercontent.com/0uwl/drawbridge/main/install.sh | DRAWBRIDGE_REF=v0.4.0 bash
+DRAWBRIDGE_REF="${DRAWBRIDGE_REF:-}"
+
+# Same tag scheme as .github/workflows/ci.yml's publish job: v0.4.0 is
+# published as :0.4.0, and the newest full release also as :latest.
+case "$DRAWBRIDGE_REF" in
+    "") IMAGE_TAG="latest" ;;
+    v[0-9]*) IMAGE_TAG="${DRAWBRIDGE_REF#v}" ;;
+    *)
+        echo "DRAWBRIDGE_REF has to be a release tag such as v0.4.0, not '$DRAWBRIDGE_REF': images are only published for releases. See https://github.com/$REPO/releases" >&2
+        exit 1
+        ;;
+esac
+IMAGE="ghcr.io/$REPO:$IMAGE_TAG"
 
 if [ "$(id -u)" -eq 0 ]; then
     echo "install.sh should be run as your normal (non-root) user, not as root or via sudo. Re-run as: bash install.sh (or curl ... | bash)" >&2
     exit 1
 fi
 
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+quadlet_src="$tmp_dir/drawbridge.container"
+
 script_source="${BASH_SOURCE[0]:-}"
 if [ -n "$script_source" ] && script_dir="$(cd "$(dirname "$script_source")" >/dev/null 2>&1 && pwd)" && [ -f "$script_dir/quadlet/drawbridge.container" ]; then
-    quadlet_src="$script_dir/quadlet/drawbridge.container"
+    cp "$script_dir/quadlet/drawbridge.container" "$quadlet_src"
 else
     if ! command -v curl >/dev/null 2>&1; then
         echo "install.sh needs curl to fetch quadlet/drawbridge.container when run without a repo checkout" >&2
         exit 1
     fi
-    tmp_dir="$(mktemp -d)"
-    trap 'rm -rf "$tmp_dir"' EXIT
-    echo "==> Fetching quadlet/drawbridge.container from $RAW_BASE"
-    curl -fsSL "$RAW_BASE/quadlet/drawbridge.container" -o "$tmp_dir/drawbridge.container"
-    quadlet_src="$tmp_dir/drawbridge.container"
+    release="$DRAWBRIDGE_REF"
+    if [ -z "$release" ]; then
+        # Redirects to .../releases/tag/<tag>
+        release="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" || release=""
+        release="${release##*/}"
+        case "$release" in
+            v[0-9]*) ;;
+            *)
+                echo "Could not look up the latest Drawbridge release. Check your connection, or set DRAWBRIDGE_REF to a tag from https://github.com/$REPO/releases" >&2
+                exit 1
+                ;;
+        esac
+    fi
+    echo "==> Fetching quadlet/drawbridge.container from $release"
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/$release/quadlet/drawbridge.container" -o "$quadlet_src"
 fi
+# The unit has to run the image pulled below, not always :latest.
+sed -i "s|^Image=.*|Image=$IMAGE|" "$quadlet_src"
 
 if ! command -v podman >/dev/null 2>&1; then
     if ! command -v apt-get >/dev/null 2>&1; then

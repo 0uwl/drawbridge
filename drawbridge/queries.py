@@ -25,51 +25,87 @@ def list_devices(session: Session) -> list[Device]:
     return list(session.scalars(select(Device).order_by(Device.added_at)).all())
 
 
+def get_device_or_wildcard(session: Session, serial: str) -> Device | None:
+    """Exact serial match first; falls back to the 'allow all' wildcard
+    entry (serial='*') if one exists and no exact match does — see
+    docs/decisions.md, "Wildcard allowlist entry". Only used at
+    /api/v1/provision-request time; every other route (edit, delete, lookup
+    by an operator) still keys strictly off the real serial."""
+    device = get_device(session, serial)
+    if device is not None:
+        return device
+    return get_device(session, '*')
+
+
+def list_devices_by_version(session: Session, version: str) -> list[Device]:
+    """Allowlist entries whose desired version resolves to a given image -
+    used to warn an operator before deleting an image still in use (see
+    drawbridge/api/files.py)."""
+    return list(session.scalars(select(Device).where(Device.version == version)).all())
+
+
 def add_device(
     session: Session,
     *,
     serial: str,
     mac: str | None = None,
     description: str | None = None,
-    image: str | None = None,
+    version: str | None = None,
     config_file: str | None = None,
-    script: str | None = None,
     added_by: str | None = None,
 ) -> Device:
     """Idempotent on serial: re-registering an existing serial updates its
     mutable fields instead of raising on the primary-key collision.
 
-    image, config_file, and script fall back to their default_* Setting rows
-    on creation only — re-registration leaves them unchanged if not explicitly
+    version and config_file fall back to their default_* Setting rows on
+    creation only — re-registration leaves them unchanged if not explicitly
     provided."""
     device = session.get(Device, serial)
     if device is not None:
         device.mac = mac
         device.description = description
         device.added_by = added_by
-        if image is not None:
-            device.image = image
+        if version is not None:
+            device.version = version
         if config_file is not None:
             device.config_file = config_file
-        if script is not None:
-            device.script = script
         return device
 
-    if image is None:
-        setting = get_setting(session, 'default_image')
+    if version is None:
+        setting = get_setting(session, 'default_version')
         if setting is not None:
-            image = setting.value
+            version = setting.value
     if config_file is None:
         setting = get_setting(session, 'default_config_file')
         if setting is not None:
             config_file = setting.value
-    if script is None:
-        setting = get_setting(session, 'default_script')
-        if setting is not None:
-            script = setting.value
 
-    device = Device(serial=serial, mac=mac, description=description, image=image, config_file=config_file, script=script, added_by=added_by)
+    device = Device(serial=serial, mac=mac, description=description, version=version, config_file=config_file, added_by=added_by)
     session.add(device)
+    return device
+
+
+def update_device(
+    session: Session,
+    serial: str,
+    *,
+    mac: str | None = None,
+    description: str | None = None,
+    version: str | None = None,
+    config_file: str | None = None,
+) -> Device | None:
+    """Edits an existing allowlist entry in place. Returns None (does not
+    create) when the serial doesn't already exist — unlike add_device's
+    re-registration path, an admin editing a typo'd serial should 404, not
+    silently create a new device."""
+    device = session.get(Device, serial)
+    if device is None:
+        return None
+
+    device.mac = mac
+    device.description = description
+    device.version = version
+    device.config_file = config_file
     return device
 
 
@@ -128,12 +164,29 @@ def create_provisioning_session(
     return ps
 
 
+def update_session_facts(session: Session, *, serial: str, model: str | None = None, version: str | None = None) -> ProvisioningSession | None:
+    """Records the device-reported model/version onto an already-active
+    session (see PUT /provision-request/facts in leases.py) - a session must
+    already exist, this never creates one. A None field is left as-is rather
+    than overwritten. Counts as device
+    activity like touch_session above."""
+    ps = get_provisioning_session(session, serial)
+    if ps is None:
+        return None
+    if model is not None:
+        ps.model = model
+    if version is not None:
+        ps.version = version
+    touch_session(ps)
+    return ps
+
+
 def get_default_assignment(session: Session) -> dict | None:
-    """The default image/config/script from Settings, handed to a serial
-    that hasn't been registered. None if no default is set at all."""
+    """The default version/config from Settings, handed to a serial that
+    isn't registered and has no wildcard entry to fall back to. None if no
+    default is set at all."""
     assignment = {}
-    for key, setting_key in (('image', 'default_image'), ('config_file', 'default_config_file'),
-                             ('script', 'default_script')):
+    for key, setting_key in (('version', 'default_version'), ('config_file', 'default_config_file')):
         setting = get_setting(session, setting_key)
         assignment[key] = setting.value if setting is not None and setting.value else None
     if not any(assignment.values()):
@@ -299,6 +352,15 @@ def get_file(session: Session, file_type: str, filename: str) -> ZTPFile | None:
     return session.get(ZTPFile, (file_type, filename))
 
 
+def get_file_by_version(session: Session, file_type: str, version: str) -> ZTPFile | None:
+    """Looks up the (at most one, enforced at upload — see
+    drawbridge/api/files.py) file mapped to a given version. Only
+    meaningful for file_type='image'."""
+    return session.scalar(
+        select(ZTPFile).where(ZTPFile.file_type == file_type, ZTPFile.version == version)
+    )
+
+
 def list_files(session: Session, file_type: str) -> list[ZTPFile]:
     return list(session.scalars(
         select(ZTPFile)
@@ -314,9 +376,10 @@ def add_file(
     filename: str,
     size_bytes: int,
     sha256: str,
+    version: str | None = None,
     uploaded_by: str | None = None,
 ) -> ZTPFile:
-    f = ZTPFile(file_type=file_type, filename=filename, size_bytes=size_bytes, sha256=sha256, uploaded_by=uploaded_by)
+    f = ZTPFile(file_type=file_type, filename=filename, size_bytes=size_bytes, sha256=sha256, version=version, uploaded_by=uploaded_by)
     session.add(f)
     return f
 
@@ -376,10 +439,15 @@ def add_device_log_entry(
     return entry
 
 
-def list_device_logs(session: Session, serial: str | None = None) -> list[DeviceLogEntry]:
+def list_device_logs(session: Session, serial: str | None = None, after_id: int | None = None) -> list[DeviceLogEntry]:
+    """after_id lets a poller fetch only rows newer than the last one it
+    already has, instead of re-fetching (and the frontend re-rendering) the
+    whole growing list on every poll — see docs/api.md."""
     stmt = select(DeviceLogEntry).order_by(DeviceLogEntry.timestamp.desc())
     if serial is not None:
         stmt = stmt.where(DeviceLogEntry.serial == serial)
+    if after_id is not None:
+        stmt = stmt.where(DeviceLogEntry.id > after_id)
     return list(session.scalars(stmt).all())
 
 
@@ -391,3 +459,10 @@ def purge_expired_device_logs(session: Session, retention_days: str) -> None:
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=int(retention_days))).isoformat(timespec='microseconds')
     session.execute(delete(DeviceLogEntry).where(DeviceLogEntry.timestamp < cutoff))
+
+
+def delete_device_logs_by_serial(session: Session, serial: str) -> None:
+    """Deletes all DeviceLogEntry rows for one serial, regardless of age —
+    called when the device is removed (see devices.py and
+    docs/database.md)."""
+    session.execute(delete(DeviceLogEntry).where(DeviceLogEntry.serial == serial))

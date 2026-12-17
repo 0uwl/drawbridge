@@ -59,6 +59,20 @@ def test_get_device_logs_filters_by_serial(app, logged_in_client):
     assert payload[0]['serial'] == 'SN1'
 
 
+def test_get_device_logs_after_id_returns_only_newer_rows(app, logged_in_client):
+    with app.app_context():
+        session = get_session()
+        first = add_device_log_entry(session, serial='SN1', source='script', message='a')
+        session.commit()
+        second = add_device_log_entry(session, serial='SN1', source='script', message='b')
+        session.commit()
+        first_id = first.id
+
+    response = logged_in_client.get(f'{BASE}/device-logs', query_string={'after_id': first_id})
+    payload = response.get_json()['payload']
+    assert [e['id'] for e in payload] == [second.id]
+
+
 # POST /api/v1/device-logs
 
 def test_post_device_log_known_device_persists_row(client, app, device):
@@ -72,6 +86,21 @@ def test_post_device_log_known_device_persists_row(client, app, device):
     assert rows[0].serial == device.serial
     assert rows[0].source == 'script'
     assert rows[0].message == 'provisioning started'
+
+
+def test_put_device_log_known_device_persists_row(client, app, device):
+    # Regression: log_to_server() on C9200CX can only reach this route via
+    # IOS XE's `copy` primitive, which issues a PUT, not a POST — the route
+    # must accept both (see docs/decisions.md, "C9200CX network stack
+    # isolation").
+    response = client.put(f'{BASE}/device-logs', json={'serial': device.serial, 'message': 'provisioning started'})
+    assert response.status_code == 200
+
+    with app.app_context():
+        from drawbridge.models import DeviceLogEntry
+        rows = get_session().query(DeviceLogEntry).all()
+    assert len(rows) == 1
+    assert rows[0].serial == device.serial
 
 
 def test_post_device_log_active_session_without_device_row_is_accepted(client, app, active_session):
@@ -122,3 +151,61 @@ def test_post_device_log_does_not_require_login(client, device):
     provision-complete: gated by serial lookup, not caller identity."""
     response = client.post(f'{BASE}/device-logs', json={'serial': device.serial, 'message': 'hi'})
     assert response.status_code == 200
+
+
+# POST /api/v1/device-logs — device_events state detection side effect
+
+def test_post_device_log_trigger_message_updates_session_state(client, app, active_session):
+    response = client.post(
+        f'{BASE}/device-logs',
+        json={'serial': active_session.serial, 'message': '%INSTALL-5-INSTALL_COMPLETED_INFO: Completed install activate'},
+    )
+    assert response.status_code == 200
+
+    with app.app_context():
+        from drawbridge.queries import get_provisioning_session
+        ps = get_provisioning_session(get_session(), active_session.serial)
+    assert ps.state == 'rebooting'
+
+
+# POST /api/v1/device-logs — explicit `state` field (script-declared, bypasses detect_state)
+
+def test_post_device_log_explicit_state_updates_session(client, app, active_session):
+    response = client.post(
+        f'{BASE}/device-logs',
+        json={'serial': active_session.serial, 'message': 'fetching config from server', 'state': 'downloading'},
+    )
+    assert response.status_code == 200
+
+    with app.app_context():
+        from drawbridge.queries import get_provisioning_session
+        ps = get_provisioning_session(get_session(), active_session.serial)
+    assert ps.state == 'downloading'
+
+
+def test_post_device_log_explicit_state_skips_pattern_matching(client, app, active_session):
+    """A message that would otherwise trigger 'rebooting' via keyword match
+    is ignored once an explicit state is given — detect_state() never runs."""
+    response = client.post(
+        f'{BASE}/device-logs',
+        json={
+            'serial': active_session.serial,
+            'message': 'Completed install activate',
+            'state': 'configuring',
+        },
+    )
+    assert response.status_code == 200
+
+    with app.app_context():
+        from drawbridge.queries import get_provisioning_session
+        ps = get_provisioning_session(get_session(), active_session.serial)
+    assert ps.state == 'configuring'
+
+
+def test_post_device_log_invalid_explicit_state_returns_422(client, device):
+    response = client.post(
+        f'{BASE}/device-logs',
+        json={'serial': device.serial, 'message': 'hi', 'state': 'not_a_real_state'},
+    )
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'invalid_state'

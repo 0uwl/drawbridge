@@ -40,15 +40,26 @@ def _bootstrap_once(app, engine, session_factory):
     _drop_legacy_columns(engine)
     _add_new_columns(engine)
 
+    _sync_indexes(engine)
+
     with session_factory() as session:
         _seed_log_retention(session, app)
         _seed_session_timeout(session, app)
-        _seed_default_image(session, app)
+        _seed_default_version(session, app)
         _seed_default_config_file(session, app)
-        _seed_default_script(session, app)
         if is_first_run:
             _bootstrap_admin(session, app)
         session.commit()
+
+
+def _sync_indexes(engine):
+    """create_all() only emits CREATE INDEX while creating a brand-new
+    table, so an index= added to a model later would never reach an existing
+    database. Recreating every declared index with checkfirst=True closes
+    that gap."""
+    for table in Base.metadata.tables.values():
+        for index in table.indexes:
+            index.create(bind=engine, checkfirst=True)
 
 
 def get_session() -> Session:
@@ -100,7 +111,11 @@ def _drop_legacy_columns(engine):
 
 # Columns added after a table first existed. create_all() only creates
 # missing tables, so these are added to existing databases on startup.
-_NEW_COLUMNS = {'provisioning_sessions': {'last_seen_at': 'VARCHAR'}}
+_NEW_COLUMNS = {
+    'devices': {'version': 'VARCHAR'},
+    'provisioning_sessions': {'last_seen_at': 'VARCHAR', 'model': 'VARCHAR', 'version': 'VARCHAR'},
+    'ztp_files': {'version': 'VARCHAR'},
+}
 
 
 def _add_new_columns(engine):
@@ -128,22 +143,16 @@ def _seed_log_retention(session, app):
         ))
 
 
-def _seed_default_image(session, app):
-    value = app.config['DEFAULT_IMAGE']
-    if value is not None and session.get(Setting, 'default_image') is None:
-        session.add(Setting(key='default_image', value=value))
+def _seed_default_version(session, app):
+    value = app.config['DEFAULT_VERSION']
+    if value is not None and session.get(Setting, 'default_version') is None:
+        session.add(Setting(key='default_version', value=value))
 
 
 def _seed_default_config_file(session, app):
     value = app.config['DEFAULT_CONFIG_FILE']
     if value is not None and session.get(Setting, 'default_config_file') is None:
         session.add(Setting(key='default_config_file', value=value))
-
-
-def _seed_default_script(session, app):
-    value = app.config['DEFAULT_SCRIPT']
-    if value is not None and session.get(Setting, 'default_script') is None:
-        session.add(Setting(key='default_script', value=value))
 
 
 def _initial_admin_password(app) -> tuple[str, bool, str]:

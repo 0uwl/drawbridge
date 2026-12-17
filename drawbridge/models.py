@@ -25,9 +25,12 @@ class Device(Base):
     serial: Mapped[str] = mapped_column(primary_key=True)
     mac: Mapped[str | None]
     description: Mapped[str | None]
-    image: Mapped[str | None]
+    # Desired software version, e.g. '17.9.1'. Resolved to an image filename
+    # at /api/v1/provision-request time via a ZTPFile lookup (version ->
+    # image is 1:1, enforced at upload) rather than storing a filename
+    # directly here — see docs/decisions.md, "Version-based image mapping".
+    version: Mapped[str | None]
     config_file: Mapped[str | None]
-    script: Mapped[str | None]
     added_at: Mapped[str] = mapped_column(default=utcnow_iso)
     added_by: Mapped[str | None]
 
@@ -36,13 +39,17 @@ class Device(Base):
             'serial': self.serial,
             'mac': self.mac,
             'description': self.description,
-            'image': self.image,
+            'version': self.version,
             'config_file': self.config_file,
-            'script': self.script,
             'added_at': self.added_at,
             'added_by': self.added_by,
         }
 
+
+PROVISIONING_STATES = frozenset({
+    'lease_approved', 'script_fetched', 'downloading',
+    'updating_software', 'rebooting', 'configuring', 'error',
+})
 
 class ProvisioningSession(Base):
     """Transient record of an in-progress ZTP run. Created when
@@ -56,8 +63,15 @@ class ProvisioningSession(Base):
     ip: Mapped[str | None]
     image: Mapped[str | None]        # copied from the Device row's assignment at approval time
     config_file: Mapped[str | None]  # copied from the Device row's assignment at approval time
-    state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
-                                     # 'updating_software', 'rebooting', 'configuring'
+    # Self-reported by the ZTP script via PUT /provision-request/facts, once
+    # its own network I/O is available (unlike the initial GET
+    # /provision-request, which is limited to query-string params - see
+    # docs/decisions.md, "Facts-first provisioning"). Transient like the rest
+    # of this row: never copied into ProvisioningLog, gone as soon as the
+    # session is - not retained the way Device's allowlist fields are.
+    model: Mapped[str | None]
+    version: Mapped[str | None]
+    state: Mapped[str]               # one of PROVISIONING_STATES above
     approved_at: Mapped[str] = mapped_column(default=utcnow_iso)
     # Last time the device contacted Drawbridge (script calls, file
     # downloads, syslog). Sessions silent for longer than the
@@ -71,6 +85,8 @@ class ProvisioningSession(Base):
             'ip': self.ip,
             'image': self.image,
             'config_file': self.config_file,
+            'model': self.model,
+            'version': self.version,
             'state': self.state,
             'approved_at': self.approved_at,
             'last_seen_at': self.last_seen_at or self.approved_at,
@@ -89,7 +105,7 @@ class ProvisioningLog(Base):
     image: Mapped[str | None]
     config_file: Mapped[str | None]
     ip: Mapped[str | None]
-    timestamp: Mapped[str] = mapped_column(default=utcnow_iso)
+    timestamp: Mapped[str] = mapped_column(default=utcnow_iso, index=True)  # purge_expired_logs range-scans this
     detail: Mapped[str | None]
 
     def as_dict(self) -> dict:
@@ -117,7 +133,7 @@ class DeviceLogEntry(Base):
     serial: Mapped[str | None]  # nullable — syslog may arrive before a serial is matched
     source: Mapped[str]         # 'script' | 'syslog'
     message: Mapped[str]
-    timestamp: Mapped[str] = mapped_column(default=utcnow_iso)
+    timestamp: Mapped[str] = mapped_column(default=utcnow_iso, index=True)  # purge_expired_device_logs range-scans this
 
     def as_dict(self) -> dict:
         return {
@@ -143,10 +159,16 @@ class Setting(Base):
 class ZTPFile(Base):
     __tablename__ = 'ztp_files'
 
-    file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config', 'script'
+    file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config'
     filename:    Mapped[str] = mapped_column(primary_key=True)
     size_bytes:  Mapped[int]
     sha256:      Mapped[str]
+    # Software version this image corresponds to (e.g. '17.9.1') - only ever
+    # set for file_type='image', always None for 'config'. Parsed from the
+    # filename at upload time, or supplied manually when parsing fails.
+    # Enforced 1:1 with version at upload (see drawbridge/api/files.py) so a
+    # Device.version can always be resolved to exactly one image.
+    version:     Mapped[str | None]
     uploaded_at: Mapped[str] = mapped_column(default=utcnow_iso)
     uploaded_by: Mapped[str | None]
 
@@ -156,6 +178,7 @@ class ZTPFile(Base):
             'filename': self.filename,
             'size_bytes': self.size_bytes,
             'sha256': self.sha256,
+            'version': self.version,
             'uploaded_at': self.uploaded_at,
             'uploaded_by': self.uploaded_by,
         }

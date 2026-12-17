@@ -16,13 +16,12 @@ FILES_PATH = '/app/files'
 LOG_LEVEL = 'INFO'
 SQLITE_BUSY_TIMEOUT_MS = '1000'
 LOG_RETENTION_DAYS = '30'
+DEFAULT_VERSION = None
 SESSION_TIMEOUT_MINUTES = '60'
-DEFAULT_IMAGE = None
 DEFAULT_CONFIG_FILE = None
-DEFAULT_SCRIPT = None
 ADMIN_PASSWORD = None
 CREDENTIALS_DIRECTORY = None
-ZTP_SCRIPT_PATH = str(Path(__file__).resolve().parent.parent / 'scripts' / 'ztp-base.py')
+ZTP_SCRIPT_PATH = str(Path(__file__).resolve().parent.parent / 'scripts' / 'ztp_script.py')
 # Port devices send syslog to, as published on the host (the container
 # itself listens on SYSLOG_LISTEN_PORT; see quadlet/drawbridge.container).
 SYSLOG_PORT = '514'
@@ -47,10 +46,9 @@ def create_app(config_dict: dict = {}):
     app.config['TESTING'] = os.getenv('TESTING', False)
     app.config['SQLITE_BUSY_TIMEOUT_MS'] = int(os.getenv('SQLITE_BUSY_TIMEOUT_MS', SQLITE_BUSY_TIMEOUT_MS))
     app.config['LOG_RETENTION_DAYS'] = os.getenv('LOG_RETENTION_DAYS', LOG_RETENTION_DAYS)
+    app.config['DEFAULT_VERSION'] = os.getenv('DEFAULT_VERSION', DEFAULT_VERSION)
     app.config['SESSION_TIMEOUT_MINUTES'] = os.getenv('SESSION_TIMEOUT_MINUTES', SESSION_TIMEOUT_MINUTES)
-    app.config['DEFAULT_IMAGE'] = os.getenv('DEFAULT_IMAGE', DEFAULT_IMAGE)
     app.config['DEFAULT_CONFIG_FILE'] = os.getenv('DEFAULT_CONFIG_FILE', DEFAULT_CONFIG_FILE)
-    app.config['DEFAULT_SCRIPT'] = os.getenv('DEFAULT_SCRIPT', DEFAULT_SCRIPT)
     app.config['ADMIN_PASSWORD'] = os.getenv('ADMIN_PASSWORD', ADMIN_PASSWORD)
     app.config['CREDENTIALS_DIRECTORY'] = os.getenv('CREDENTIALS_DIRECTORY', CREDENTIALS_DIRECTORY)
     app.config['SECRET_KEY'] = os.getenv('SECRET_KEY')  # no default — see check below
@@ -125,7 +123,7 @@ def create_app(config_dict: dict = {}):
     app.register_blueprint(device_logs.create_blueprint(), url_prefix=API_PREFIX)
     app.logger.debug("Registered Blueprint 'device_logs.py'")
 
-    for subdir in ('images', 'configs', 'scripts'):
+    for subdir in ('images', 'configs'):
         os.makedirs(os.path.join(app.config['FILES_PATH'], subdir), exist_ok=True)
 
     init_login_manager(app)

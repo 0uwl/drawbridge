@@ -14,12 +14,11 @@ class Device(Base):
     retried without re-registration. Operator must explicitly DELETE to remove."""
     __tablename__ = 'devices'
 
-    serial: Mapped[str] = mapped_column(primary_key=True)
+    serial: Mapped[str] = mapped_column(primary_key=True)  # '*' is the wildcard entry
     mac: Mapped[str | None]
     description: Mapped[str | None]
-    image: Mapped[str | None]        # falls back to default_image Setting on creation
+    version: Mapped[str | None]      # desired version; falls back to default_version Setting on creation
     config_file: Mapped[str | None]  # falls back to default_config_file Setting on creation
-    script: Mapped[str | None]       # falls back to default_script Setting on creation
     added_at: Mapped[str]
     added_by: Mapped[str | None]
 
@@ -36,8 +35,10 @@ class ProvisioningSession(Base):
     ip: Mapped[str | None]
     image: Mapped[str | None]        # the assignment handed out (device's own or the defaults)
     config_file: Mapped[str | None]
+    model: Mapped[str | None]        # reported by the device
+    version: Mapped[str | None]      # reported by the device
     state: Mapped[str]               # 'lease_approved', 'script_fetched', 'downloading',
-                                     # 'updating_software', 'rebooting', 'configuring'
+                                     # 'updating_software', 'rebooting', 'configuring', 'error'
     approved_at: Mapped[str]
     last_seen_at: Mapped[str | None] # last contact from the device; see architecture.md, "Stuck sessions"
 
@@ -65,10 +66,11 @@ class ZTPFile(Base):
     (file_type, filename) — the same filename may exist under different types."""
     __tablename__ = 'ztp_files'
 
-    file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config', 'script'
+    file_type:   Mapped[str] = mapped_column(primary_key=True)  # 'image', 'config'
     filename:    Mapped[str] = mapped_column(primary_key=True)
     size_bytes:  Mapped[int]
     sha256:      Mapped[str]
+    version:     Mapped[str | None]  # images only, one image per version
     uploaded_at: Mapped[str]
     uploaded_by: Mapped[str | None]
 
@@ -76,8 +78,8 @@ class ZTPFile(Base):
 class Setting(Base):
     """Small admin-configurable key/value store. First row of interest:
     key='log_retention_days', value='30' (or 'indefinite'), and
-    default_image / default_config_file / default_script, the assignment
-    for unregistered serials."""
+    default_version / default_config_file, the assignment for unregistered
+    serials."""
     __tablename__ = 'settings'
 
     key: Mapped[str] = mapped_column(primary_key=True)
@@ -101,8 +103,14 @@ class User(Base, UserMixin):
     last_login_at: Mapped[str | None]
 ```
 
-`provisioning_sessions.last_seen_at` was added later; `db.py` adds it to
-existing databases on startup (`_add_new_columns`).
+There's no migration framework. `create_all()` only creates missing
+tables, so on startup `db.py` also adds columns that came later
+(`_add_new_columns`) and missing indexes (`_sync_indexes`) to existing
+databases.
+
+Older versions assigned an image filename (`devices.image`) instead of a
+version. That column is ignored, not converted: set a version on those
+devices, and re-upload images that have none.
 
 Older versions had `auth_source`, `saml_issuer` and `saml_subject` columns
 on `users`. `db.py` drops them on startup (`_drop_legacy_columns`), since
@@ -178,4 +186,6 @@ tracking.
   covers all device-identifying archival data.
 - `DeviceLogEntry` (see [logging.md](logging.md)) is purged by the same
   `log_retention_days` setting and the same lazy-purge-on-insert pattern —
-  not a second, independently configured retention knob.
+  not a second, independently configured retention knob. Deleting a device
+  also deletes its log rows. Finishing, canceling or timing out a session
+  doesn't, so the run can still be reviewed.

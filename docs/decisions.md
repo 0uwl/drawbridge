@@ -34,8 +34,8 @@
   the s6 supervisor that ran them. See [logging.md](logging.md).
 
 - **Unregistered serials get the defaults.** A registered serial gets its
-  own image/config/script. An unknown serial gets the defaults from
-  Settings, or a 404 when none are set, in which case the script exits
+  own version and config. An unknown serial gets the wildcard entry if there
+  is one, then the defaults from Settings, or a 404 when none are set, in which case the script exits
   without changing the device. Registration is configuration ("this switch
   gets that image"), not access control.
 
@@ -79,11 +79,43 @@
   What `copy` does on a non-2xx response is unconfirmed without hardware;
   the script treats a missing result file as "nothing assigned".
 
-- **Facts-first provisioning is deferred, not rejected.** A two-step flow,
-  where a small script reports device facts (platform, version) and gets back
-  the right provisioning script, suits mixed fleets. It needs a platform
-  field on `Device` and an extra round trip, and is worth building once real
-  per-device provisioning logic exists and has been tested on hardware.
+- **Facts-first provisioning: reported, not acted on.** Once it has a session, the script
+  reports its model and version (`PUT /api/v1/provision-request/facts`).
+  They're shown while the device provisions and go away with the session. A
+  full two-step flow, where facts pick a different script per platform, is
+  deferred until per-device provisioning logic has been tested on hardware.
+
+- **One script for every device.** Per-device script selection was removed:
+  Option 67 always delivers `/ztp.py`, so an assigned script never ran.
+  To customise the script, point `ZTP_SCRIPT_PATH` at your own copy.
+
+- **Version-based image mapping — allowlist entries name a desired
+  version, not a file (v0.4.0).** An operator sets `Device.version` (e.g.
+  `17.9.1`), not an image filename; `/api/v1/provision-request` resolves it
+  to a `ZTPFile` via a `version` column enforced 1:1 with images at upload
+  time (`POST /files/images` — two images can't claim the same version;
+  uploading one that would is a `409 version_conflict` unless the operator
+  explicitly opts into replacing the mapping). The comparison against what
+  the device reports is exact string equality on the parsed `X.X.X` form,
+  not a "minimum version" check — deliberately: this is the exact version
+  a device should end up at, not a floor, so a device newer than desired is
+  still pushed to (and can be downgraded to) exactly what's set. **Fail
+  closed on a dangling mapping:** if `Device.version` is set but its
+  `ZTPFile` was deleted afterward (`DELETE /files/images/<filename>` warns
+  before this, requiring `confirm=true` — see [api.md](api.md)),
+  `/provision-request` denies the request outright rather than silently
+  proceeding with config only. **Unverified without real hardware:**
+  whether the device-reported version string (from `show version`) and the
+  parsed/operator-supplied image version always normalize to the same
+  `X.X.X` shape — equality matching is only correct if they do; this needs
+  confirming against a real C9200CX before relying on it in production.
+
+- **Wildcard allowlist entry (`serial='*'`).** A `Device` row with serial `*` applies
+  to every serial without its own row, and takes precedence over the
+  defaults in Settings. The session and log rows still use the device's real
+  serial. It overlaps with the defaults: the wildcard is managed in the
+  Devices view by any operator, the defaults in Settings by an admin, and
+  the defaults also fill in newly registered devices.
 
 - **File routes use `<path:filename>`, not `<string:filename>`.** With
   `<string:...>`, a request like `/files/images/../../main.py` doesn't match
@@ -101,9 +133,14 @@
   logs from it. The reset uses its own unauthenticated
   `/auth/reset-password` route, since no session exists yet at that point.
 
-- **`install.sh`'s curl one-liner fetches from `main`, not a release tag.**
-  Fine while there are no releases. Once there are, point `RAW_BASE` and
-  the README one-liner at a tag so the install is reproducible.
+- **Releases are tags on `main`; there is no `development` branch.** Keeping
+  two long-lived branches in sync caused large merge conflicts and slowed
+  down small changes. Images are built only from `v*` tags, so merging to
+  `main` never changes what users run.
+
+- **`install.sh` comes from `main` but installs the latest release.** It takes
+  the Quadlet unit from the release's tag, so the unit and the image match.
+  `DRAWBRIDGE_REF` pins another release tag.
 
 - **No message queue.** Every device interaction is a plain synchronous
   HTTP request.

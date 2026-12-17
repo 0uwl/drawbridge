@@ -1,3 +1,4 @@
+import sqlite3
 
 from sqlalchemy import text
 
@@ -15,22 +16,22 @@ def test_init_db_seeds_log_retention_from_config(app):
         assert setting.value == app.config['LOG_RETENTION_DAYS']
 
 
-def test_init_db_seeds_default_image_when_configured(tmp_path):
+def test_init_db_seeds_default_version_when_configured(tmp_path):
     app = create_app({
         'TESTING': True,
         'DATABASE_PATH': str(tmp_path / 'drawbridge.db'),
         'FILES_PATH': str(tmp_path / 'files'),
-        'DEFAULT_IMAGE': 'ios-xe-17.9.bin',
+        'DEFAULT_VERSION': '17.9.1',
     })
     with app.app_context():
-        setting = get_session().get(Setting, 'default_image')
+        setting = get_session().get(Setting, 'default_version')
         assert setting is not None
-        assert setting.value == 'ios-xe-17.9.bin'
+        assert setting.value == '17.9.1'
 
 
-def test_init_db_does_not_seed_default_image_when_not_configured(app):
+def test_init_db_does_not_seed_default_version_when_not_configured(app):
     with app.app_context():
-        assert get_session().get(Setting, 'default_image') is None
+        assert get_session().get(Setting, 'default_version') is None
 
 
 def test_init_db_seeds_default_config_file_when_configured(tmp_path):
@@ -49,24 +50,6 @@ def test_init_db_seeds_default_config_file_when_configured(tmp_path):
 def test_init_db_does_not_seed_default_config_file_when_not_configured(app):
     with app.app_context():
         assert get_session().get(Setting, 'default_config_file') is None
-
-
-def test_init_db_seeds_default_script_when_configured(tmp_path):
-    app = create_app({
-        'TESTING': True,
-        'DATABASE_PATH': str(tmp_path / 'drawbridge.db'),
-        'FILES_PATH': str(tmp_path / 'files'),
-        'DEFAULT_SCRIPT': 'ztp-base.py',
-    })
-    with app.app_context():
-        setting = get_session().get(Setting, 'default_script')
-        assert setting is not None
-        assert setting.value == 'ztp-base.py'
-
-
-def test_init_db_does_not_seed_default_script_when_not_configured(app):
-    with app.app_context():
-        assert get_session().get(Setting, 'default_script') is None
 
 
 def test_init_db_bootstraps_exactly_one_admin_user(app):
@@ -243,7 +226,7 @@ def test_legacy_saml_columns_are_dropped_on_startup(tmp_path):
         session.commit()
 
 
-def test_last_seen_column_is_added_to_existing_sessions_table(tmp_path):
+def test_new_columns_are_added_to_existing_sessions_table(tmp_path):
     import sqlite3
 
     from drawbridge import create_app as _create_app
@@ -262,4 +245,55 @@ def test_last_seen_column_is_added_to_existing_sessions_table(tmp_path):
 
     with app.app_context():
         columns = {row[1] for row in get_session().execute(text('PRAGMA table_info(provisioning_sessions)'))}
-        assert 'last_seen_at' in columns
+        assert {'last_seen_at', 'model', 'version'} <= columns
+
+
+# Schema evolution — see docs/database.md, "Schema evolution"
+
+def _indexed_columns(session, table_name):
+    index_rows = session.execute(text(f"PRAGMA index_list('{table_name}')")).all()
+    columns = set()
+    for row in index_rows:
+        index_name = row[1]
+        columns.update(r[2] for r in session.execute(text(f"PRAGMA index_info('{index_name}')")).all())
+    return columns
+
+
+def test_sync_indexes_adds_a_missing_index_to_an_already_existing_table(tmp_path):
+    """Regression for create_all()'s upgrade gap: it only emits CREATE INDEX
+    while creating a brand-new table, so an index= added to a model in a
+    later version would otherwise never reach an already-deployed database.
+    Simulates that by hand-creating device_logs the way a pre-index install
+    would have it, then asserting init_db() (via create_app()) adds the
+    missing index rather than silently skipping the existing table."""
+    database_path = str(tmp_path / 'drawbridge.db')
+
+    conn = sqlite3.connect(database_path)
+    conn.execute("""
+        CREATE TABLE device_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            serial TEXT,
+            source TEXT NOT NULL,
+            message TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+    app = create_app({'TESTING': True, 'DATABASE_PATH': database_path, 'FILES_PATH': str(tmp_path / 'files')})
+
+    with app.app_context():
+        assert 'timestamp' in _indexed_columns(get_session(), 'device_logs')
+
+
+def test_sync_indexes_is_idempotent_across_repeated_startups(tmp_path):
+    database_path = str(tmp_path / 'drawbridge.db')
+    files_path = str(tmp_path / 'files')
+
+    create_app({'TESTING': True, 'DATABASE_PATH': database_path, 'FILES_PATH': files_path})
+    app = create_app({'TESTING': True, 'DATABASE_PATH': database_path, 'FILES_PATH': files_path})
+
+    with app.app_context():
+        assert 'timestamp' in _indexed_columns(get_session(), 'device_logs')
+        assert 'timestamp' in _indexed_columns(get_session(), 'provisioning_log')

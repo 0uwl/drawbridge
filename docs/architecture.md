@@ -36,7 +36,7 @@ Local network
 │  │   └─ :10514/udp  built-in syslog receiver              │  │
 │  │                                                        │  │
 │  │  /app/data   SQLite database (drawbridge.db)           │  │
-│  │  /app/files  images / configs / scripts                │  │
+│  │  /app/files  images / configs                          │  │
 │  └────────────────────────────────────────────────────────┘  │
 │                                                              │
 │  Published: 8080/tcp, 514/udp → 10514                        │
@@ -55,30 +55,35 @@ port. See [database.md](database.md).
 1. The device boots with no startup config and sends a DHCP request.
 2. Your DHCP server gives it an address and Option 67
    `http://<host>:8080/ztp.py`.
-3. The device fetches `/ztp.py`. Drawbridge serves `scripts/ztp-base.py`
+3. The device fetches `/ztp.py`. Drawbridge serves `scripts/ztp_script.py`
    with the URL the device used filled in, so the script knows where to call
    back without any hand-edited constant.
 4. The script points the device's syslog at Drawbridge (UDP 514), reads its
    own serial from `show version`, and calls
-   `GET /api/v1/provision-request?serial=...`.
+   `GET /api/v1/provision-request?serial=...&version=...`.
 5. Drawbridge looks the serial up:
-   - registered → `200` with that device's image/config/script;
-   - not registered, but defaults are set in Settings → `200` with the
-     defaults;
+   - registered → `200` with that device's version and config;
+   - not registered, but there's a wildcard entry (serial `*`) → `200` with
+     the wildcard's version and config;
+   - neither, but defaults are set in Settings → `200` with the defaults;
    - otherwise → `404`, and the script exits without changing anything.
 
-   On `200` a `ProvisioningSession` row records the device's IP, so its
+   The response names an image only if the device isn't already on the
+   desired version. On `200` a `ProvisioningSession` row records the device's IP, so its
    syslog lines can be tagged with its serial.
-6. The script provisions the device (downloading from `/files/...`; the
-   current base script is still a stub that skips this step) and logs its
-   progress to `/api/v1/device-logs`.
+6. The script reports its model and version, downloads the image
+   if there is one, applies the config, and logs its progress and state to
+   `/api/v1/device-logs`. Installing the image is disabled for now: it will
+   be done through an EEM script, which isn't written yet. The device log
+   and the completion entry's detail both say the image wasn't installed.
 7. The script reports completion with `PUT /api/v1/provision-complete`.
    Drawbridge writes a `ProvisioningLog` row and deletes the session. The
    registered `Device` row stays until an operator deletes it, so a device
    can be provisioned again. If a device stops contacting Drawbridge, its
    session times out (see "Stuck sessions" below), or an operator can
    cancel it from the Sessions view.
-8. The script removes the `logging host` line it added.
+8. The script removes the `logging host` line it added and the files it
+   wrote.
 
 ## Stuck sessions
 
@@ -111,6 +116,7 @@ drawbridge/
 ├── Containerfile.dev          <- dev image used by dev.sh (Python + Node + Playwright)
 ├── dev.sh                     <- one-command dev session (Flask + Vite)
 ├── install.sh                 <- installs podman, pulls the image, installs the Quadlet unit
+├── uninstall.sh               <- removes the container, unit, database and files
 ├── quadlet/
 │   └── drawbridge.container   <- Podman Quadlet unit
 ├── frontend/                  <- Vue 3 + Vite UI, built into drawbridge/static (see frontend.md)
@@ -118,6 +124,7 @@ drawbridge/
 │   ├── main.py                <- Flask app factory, serves the built UI
 │   ├── gunicorn.conf.py       <- one gevent worker; starts the syslog receiver
 │   ├── syslog_receiver.py     <- gevent UDP syslog server
+│   ├── device_events.py       <- log message → provisioning state
 │   ├── session_reaper.py      <- ends sessions whose device went silent
 │   ├── db.py                  <- SQLite engine, schema creation, admin bootstrap
 │   ├── models.py              <- SQLAlchemy models
@@ -132,6 +139,6 @@ drawbridge/
 │       ├── auth.py            <- login, logout, claim, password changes
 │       └── settings.py        <- users, provisioning log, retention, defaults
 ├── scripts/
-│   └── ztp-base.py            <- base ZTP script served at /ztp.py
+│   └── ztp_script.py            <- base ZTP script served at /ztp.py
 └── tests/
 ```

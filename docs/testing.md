@@ -16,13 +16,18 @@ What's covered, roughly by file:
   the served script against the app (urllib is routed into the Flask test
   client). Checks the provisioning log and the script's log lines end to
   end. Also checks that an unknown serial with no defaults changes nothing.
+- `test_install.py`: which release and image `install.sh` picks, with `curl`
+  and `podman` stubbed.
 - `test_ztp_api.py`: `/ztp.py` fills in the URL and syslog port, refuses an
   unsafe `Host` header, and serves valid Python.
 - `test_ztp_base.py`: the script's own logic with `urlopen` and IOS XE's
-  `cli` module mocked: HTTP URLs, the C9200CX `copy` path, adding and
-  removing the syslog host.
-- `test_lease_api.py`: provision-request (registered, defaults, 404,
-  repeat calls) and provision-complete.
+  `cli` module mocked: HTTP URLs, the C9200CX `copy` path, image download
+  and config apply, cleanup, adding and removing the syslog host.
+- `test_ztp_mock.py`: `ztp_mock.py`, a small `requests` client that acts
+  like a device. Run it by hand against a live instance with
+  `python tests/ztp_mock.py --serial TEST-0001 --base-url http://localhost:8080/api/v1`.
+- `test_lease_api.py`: provision-request (registered, wildcard, defaults,
+  404, version comparison, repeat calls), reported facts and provision-complete.
 - `test_session_timeout.py`: stale sessions end and are logged, every kind
   of device contact refreshes `last_seen_at`, the timeout setting.
 - `test_syslog_receiver.py`: parsing, serial tagging by IP, and a real UDP
@@ -33,7 +38,8 @@ What's covered, roughly by file:
 - `test_auth*.py`, `test_rate_limiting.py`: login, claim, resets, roles,
   rate limits.
 - `test_db.py`, `test_queries.py`, `test_models.py`: schema creation, admin
-  bootstrap, the legacy-column migration, retention purging.
+  bootstrap, column and index upgrades, retention purging.
+- `test_device_events.py`: log messages mapped to provisioning states.
 
 `tests/browser-integration/` is a separate, opt-in check that drives the
 UI in headless Chromium against a running `dev.sh` session (not part of
