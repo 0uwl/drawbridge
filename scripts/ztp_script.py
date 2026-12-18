@@ -135,7 +135,9 @@ def _get_device_info():
 
     model = re.search(r'[Mm]odel [Nn]umber\s*:\s*(C[0-9A-Z\-]+)', show_version)
     serial = re.search(r'[Ss]ystem [Ss]erial [Nn]umber\s*:\s*([A-Z0-9]+)', show_version)
-    version = re.search(r'[Vv]ersion\s+(\d+\.\d+\.\d+)', show_version)
+    # Zero-padded XX.YY.ZZ plus rebuild letter, the form Drawbridge stores. The
+    # unpadded 'Version 17.9.4a' further down show version doesn't match it.
+    version = re.search(r'[Vv]ersion\s+(\d{2}\.\d{2}\.\d{2}[a-z]?)(?![\d])', show_version)
     mac = re.search(r'Vlan1[\s\S]+?address is ([0-9a-fA-F.]+)', show_interfaces)
     ip = re.search(r'Internet address is (\d{1,3}(?:\.\d{1,3}){3})', show_ip_on_interface)
 

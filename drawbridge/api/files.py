@@ -3,7 +3,7 @@ import logging
 import os
 import tempfile
 
-from flask import Blueprint, current_app, request, send_from_directory
+from flask import Blueprint, Request, current_app, request, send_from_directory
 from flask_login import current_user
 from werkzeug.utils import secure_filename
 
@@ -18,9 +18,48 @@ from drawbridge.queries import (
     touch_session_by_ip,
     update_file_hash,
 )
-from drawbridge.utils import allowed_file, error_response, is_valid_sha256, parse_version_from_filename, success_response
+from drawbridge.utils import allowed_file, error_response, is_valid_sha256, is_valid_version, parse_version_from_filename, success_response
 
-CHUNK_SIZE = 64 * 1024
+# Prefix of in-progress uploads in FILES_PATH; leftovers from a crash are
+# removed at startup (main.create_app).
+UPLOAD_TMP_PREFIX = '.upload-'
+
+
+class _UploadFile:
+    """A temp file in FILES_PATH that hashes what Werkzeug's form parser
+    writes into it. Werkzeug would otherwise spool the whole body to /tmp
+    (RAM in the container) and the handler would copy it from there: a
+    long loop with no gevent yield that stalls every other request. This
+    way each chunk goes from the socket straight to disk, and the handler
+    only moves the finished file into place with os.rename."""
+
+    def __init__(self, directory: str):
+        fd, self.name = tempfile.mkstemp(dir=directory, prefix=UPLOAD_TMP_PREFIX)
+        self._file = os.fdopen(fd, 'w+b')
+        self.sha256 = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data: bytes) -> int:
+        self.sha256.update(data)
+        self.size += len(data)
+        return self._file.write(data)
+
+    def close(self) -> None:
+        # Werkzeug closes request files at teardown; the temp file is gone
+        # by then if the handler renamed it into place.
+        self._file.close()
+        try:
+            os.unlink(self.name)
+        except FileNotFoundError:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+
+class UploadRequest(Request):
+    def _get_file_stream(self, total_content_length, content_type, filename=None, content_length=None):
+        return _UploadFile(current_app.config['FILES_PATH'])
 
 ALLOWED_EXTENSIONS = {
     'image':  {'bin', 'spa', 'pkg', 'tar'},
@@ -88,12 +127,19 @@ def _handle_upload(file_type: str):
     db_session = get_session()
 
     version = None
+    replaced = None
     if file_type == 'image':
         version = request.form.get('version', '').strip() or parse_version_from_filename(safe_name)
         if not version:
             return error_response(
-                'Could not determine a version from the filename — supply one explicitly',
+                'Could not determine a version from the filename — supply one explicitly (XX.YY.ZZ)',
                 'version_required',
+                code=422,
+            )
+        if not is_valid_version(version):
+            return error_response(
+                f"Version '{version}' must be written as show version prints it: XX.YY.ZZ, e.g. 17.09.04 or 17.09.04a",
+                'invalid_version',
                 code=422,
             )
         conflict = get_file_by_version(db_session, 'image', version)
@@ -106,11 +152,8 @@ def _handle_upload(file_type: str):
                     'version_conflict',
                     code=409,
                 )
-            delete_file(db_session, 'image', conflict.filename)
-            try:
-                os.unlink(os.path.join(_type_dir('image'), conflict.filename))
-            except OSError:
-                pass
+            # Removed only once the new image is stored and committed.
+            replaced = conflict.filename
 
     if get_file(db_session, file_type, safe_name) is not None:
         return error_response(
@@ -119,43 +162,44 @@ def _handle_upload(file_type: str):
             code=409,
         )
 
-    type_dir = _type_dir(file_type)
-    digest = hashlib.sha256()
-    size = 0
-
-    tmp_fd, tmp_path = tempfile.mkstemp(dir=type_dir)
-    try:
-        with os.fdopen(tmp_fd, 'wb') as f:
-            while chunk := upload.stream.read(CHUNK_SIZE):
-                f.write(chunk)
-                digest.update(chunk)
-                size += len(chunk)
-        os.rename(tmp_path, os.path.join(type_dir, safe_name))
-    except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-
-    if expected_sha256 and digest.hexdigest().lower() != expected_sha256.lower():
-        os.unlink(os.path.join(type_dir, safe_name))
+    stream = upload.stream  # an _UploadFile, already fully written; see UploadRequest
+    digest = stream.sha256.hexdigest()
+    if expected_sha256 and digest != expected_sha256.lower():
         return error_response(
             'Uploaded file does not match the supplied sha256',
             'hash_mismatch',
             code=422,
         )
 
-    add_file(
-        db_session,
-        file_type=file_type,
-        filename=safe_name,
-        size_bytes=size,
-        sha256=digest.hexdigest(),
-        version=version,
-        uploaded_by=current_user.username,
-    )
-    db_session.commit()
+    type_dir = _type_dir(file_type)
+    target = os.path.join(type_dir, safe_name)
+    stream.flush()
+    # ponytail: the get_file check above and this rename can't interleave with
+    # another upload only because one gevent worker runs them with no yield
+    # in between (docs/database.md, "Concurrency: one gevent worker").
+    os.rename(stream.name, target)
+    try:
+        if replaced is not None:
+            delete_file(db_session, 'image', replaced)
+        add_file(
+            db_session,
+            file_type=file_type,
+            filename=safe_name,
+            size_bytes=stream.size,
+            sha256=digest,
+            version=version,
+            uploaded_by=current_user.username,
+        )
+        db_session.commit()
+    except Exception:
+        os.unlink(target)
+        raise
+
+    if replaced is not None:
+        try:
+            os.unlink(os.path.join(type_dir, replaced))
+        except OSError:
+            pass
     return success_response(f"File '{safe_name}' uploaded", code=201)
 
 
