@@ -128,9 +128,10 @@ def get_provisioning_session(session: Session, serial: str) -> ProvisioningSessi
 
 
 def find_active_session_by_ip(session: Session, ip: str) -> ProvisioningSession | None:
-    """Best-effort match of a syslog line's source IP to the device's
-    in-progress ProvisioningSession. The session table is small (a handful
-    of concurrent ZTP runs at most), so a linear scan needs no index."""
+    """Best-effort match of a file download's source IP to the device's
+    in-progress ProvisioningSession (syslog uses the origin-id instead).
+    The session table is small (a handful of concurrent ZTP runs at most),
+    so a linear scan needs no index."""
     return session.scalar(select(ProvisioningSession).where(ProvisioningSession.ip == ip))
 
 
@@ -145,7 +146,7 @@ def create_provisioning_session(
 ) -> ProvisioningSession:
     """Idempotent on serial: a device may hit /api/provision-request more
     than once per boot cycle, and a repeat call just refreshes the session
-    with the latest ip/mac and assignment. The ip is kept so syslog lines
+    with the latest ip/mac and assignment. The ip is kept so file downloads
     can be matched to the device (see find_active_session_by_ip)."""
     ps = session.get(ProvisioningSession, serial)
     if ps is not None:

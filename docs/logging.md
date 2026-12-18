@@ -25,9 +25,13 @@ engine and needs no extra process, supervisor or container.
   the Quadlet unit publishes host `514/udp` to `10514` instead.
 - The `<PRI>` prefix is stripped, empty datagrams are ignored, and messages
   are cut off at 4096 characters.
-- The sender's IP is matched against active `ProvisioningSession` rows
-  (`queries.find_active_session_by_ip`); if one matches, the row gets that
-  session's serial, otherwise the serial stays empty.
+- The script sets `logging origin-id string <serial>`, so the device puts
+  its serial in front of every message (`FJC283114LN: *Dec 18 2026 ...`).
+  The row is tagged with that serial, and the serial's active
+  `ProvisioningSession`, if any, is refreshed. A message without an
+  origin-id is stored untagged and touches no session. The sender's IP isn't
+  used, because a DHCP address can move to another device while a stale
+  session still holds it.
 - The message is checked for install/reboot events that change the session's
   state (next section).
 - Set `SYSLOG_LISTEN_PORT=0` to turn the receiver off.

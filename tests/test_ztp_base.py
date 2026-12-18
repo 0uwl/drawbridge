@@ -300,6 +300,8 @@ def test_main_points_syslog_at_drawbridge_then_removes_it(ztp_script_mock, fake_
 
     line = 'logging host 127.0.0.1 transport udp port 514'
     assert fake_cli.calls.index(line) < fake_cli.calls.index('no ' + line)
+    origin = f'logging origin-id string {ztp_script_mock.DEVICE.serial}'
+    assert fake_cli.calls.index(origin) < fake_cli.calls.index('no logging origin-id')
 
 
 # Image/config install — see docs/decisions.md, "Version-based image

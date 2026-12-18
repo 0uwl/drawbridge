@@ -159,11 +159,13 @@ def _get_device_info():
 def configure_syslog(enable):
     """Points the device's own syslog at Drawbridge (or removes that again),
     so its logs show up live in the Device Logs view."""
+    # The origin-id puts the serial in front of every message, which is how
+    # Drawbridge knows which device sent it (a DHCP address can move).
     line = f'logging host {DRAWBRIDGE_HOST} transport udp port {SYSLOG_PORT}'
     if enable:
-        cli.configurep([line, 'logging trap informational'])
+        cli.configurep([f'logging origin-id string {DEVICE.serial}', line, 'logging trap informational'])
     else:
-        cli.configurep([f'no {line}'])
+        cli.configurep([f'no {line}', 'no logging origin-id'])
 
 
 def request_provisioning():
@@ -329,7 +331,7 @@ def _apply_config(filename):
 
 def wipe_device():
     """Best-effort cleanup: removes every file this script wrote to the
-    device and stops its syslog to Drawbridge, so nothing about
+    device and stops its syslog to Drawbridge (host and origin-id), so nothing about
     this run's involvement lingers once it's done. Called as the literal
     last thing main() does, in a finally block, regardless of outcome
     (success, failure, or denial) - each step is independently caught so
