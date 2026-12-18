@@ -23,10 +23,11 @@ MAX_MESSAGE_LENGTH = 4096
 # Logs view needs.
 _PRI_PREFIX = re.compile(r'^<\d{1,3}>')
 
-# With `logging origin-id string <serial>` IOS XE puts the serial in front of
-# the timestamp, after the sequence number when sequence numbers are on:
-# "45: FJC2517X0AB: *Dec 18 10:00:00.123: %SYS-5-CONFIG_I: ...".
-# ponytail: layout not yet confirmed on a real switch; tighten once it is.
+# With `logging origin-id string <serial>` IOS XE puts the serial first, as
+# seen on a real switch:
+# "FJC283114LN: *Dec 18 2026 07:33:42 CET: %SYS-6-LOGGINGHOST_STARTSTOP: ...".
+# A sequence number ("45: ") in front is allowed in case
+# `service sequence-numbers` is on.
 _ORIGIN_ID = re.compile(r'^(?:\d+:\s*)?([A-Z][A-Z0-9]+):\s')
 
 

@@ -26,7 +26,7 @@ engine and needs no extra process, supervisor or container.
 - The `<PRI>` prefix is stripped, empty datagrams are ignored, and messages
   are cut off at 4096 characters.
 - The script sets `logging origin-id string <serial>`, so the device puts
-  its serial in front of every message (`45: FJC2517X0AB: *Dec 18 ...`).
+  its serial in front of every message (`FJC283114LN: *Dec 18 2026 ...`).
   The row is tagged with that serial, and the serial's active
   `ProvisioningSession`, if any, is refreshed. A message without an
   origin-id is stored untagged and touches no session. The sender's IP isn't

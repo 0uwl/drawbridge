@@ -23,6 +23,9 @@ def test_parse_message_truncates_long_messages():
 
 
 @pytest.mark.parametrize('message, serial', [
+    # Captured from a real switch.
+    ('FJC283114LN: *Dec 18 2026 07:33:42 CET: %SYS-6-LOGGINGHOST_STARTSTOP: '
+     'Logging to host 192.168.1.5 port 0 CLI Request Triggered', 'FJC283114LN'),
     ('45: FJC2517X0AB: *Dec 18 10:00:00.123: %SYS-5-CONFIG_I: Configured', 'FJC2517X0AB'),
     ('FJC2517X0AB: Dec 18 10:00:00: %SYS-5-CONFIG_I: Configured', 'FJC2517X0AB'),
     ('45: *Dec 18 10:00:00.123: %SYS-5-CONFIG_I: Configured', None),
