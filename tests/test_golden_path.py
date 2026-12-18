@@ -24,7 +24,7 @@ def test_golden_path_register_provision_log_remove(app, logged_in_admin_client, 
     # 2. Device phones home (unauthenticated) — approved, session created
     response = client.get(
         f'{BASE}/provision-request',
-        query_string={'serial': SERIAL, 'mac': 'aa:bb:cc:dd:ee:ff', 'version': '17.9.1'},
+        query_string={'serial': SERIAL, 'mac': 'aa:bb:cc:dd:ee:ff', 'version': '17.09.01'},
     )
     assert response.status_code == 200
     with app.app_context():
@@ -82,7 +82,7 @@ def _run_served_script(client, monkeypatch, serial):
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
     # Stand-ins for what Guestshell provides: the cli module and /bootflash
-    show_version = f'System serial number : {serial}\nModel Number : C9300-24T\nVersion 17.9.1\n'
+    show_version = f'System serial number : {serial}\nModel Number : C9300-24T\nCisco IOS XE Software, Version 17.09.01\n'
     commands = []
     cli = types.ModuleType('cli')
     cli.IOSPCLIError = type('IOSPCLIError', (Exception,), {})
@@ -101,10 +101,10 @@ def test_golden_path_with_the_served_script(app, logged_in_admin_client, client,
 
     with app.app_context():
         session = get_session()
-        session.add(ZTPFile(file_type='image', filename='cat9k.bin', size_bytes=1, sha256='a' * 64, version='17.12.1'))
+        session.add(ZTPFile(file_type='image', filename='cat9k.bin', size_bytes=1, sha256='a' * 64, version='17.12.01'))
         session.commit()
     response = logged_in_admin_client.post(
-        f'{BASE}/devices/', json={'serial': SERIAL, 'version': '17.12.1', 'config_file': 'base.cfg'})
+        f'{BASE}/devices/', json={'serial': SERIAL, 'version': '17.12.01', 'config_file': 'base.cfg'})
     assert response.status_code == 200
 
     commands = _run_served_script(client, monkeypatch, SERIAL)

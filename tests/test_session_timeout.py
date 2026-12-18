@@ -98,7 +98,7 @@ def test_reaper_run_once_commits(app):
 def test_repeat_provision_request_refreshes_last_seen(app, client):
     _add_session(app, last_seen_minutes_ago=30)
     before = _last_seen(app)
-    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001', 'version': '17.9.1'})
+    client.get(f'{BASE}/provision-request', query_string={'serial': 'FJC0001', 'version': '17.09.01'})
     assert _last_seen(app) > before
 
 
@@ -110,11 +110,11 @@ def test_device_log_refreshes_last_seen(app, client):
 
 
 def test_file_download_refreshes_last_seen_by_ip(app, client, logged_in_client):
-    logged_in_client.post('/files/images', data={'file': (io.BytesIO(b'img'), 'cat9k.17.9.1.bin')},
+    logged_in_client.post('/files/images', data={'file': (io.BytesIO(b'img'), 'cat9k.17.09.01.bin')},
                           content_type='multipart/form-data')
     _add_session(app, ip='10.0.0.5', last_seen_minutes_ago=30)
     before = _last_seen(app)
-    response = client.get('/files/images/cat9k.17.9.1.bin', environ_overrides={'REMOTE_ADDR': '10.0.0.5'})
+    response = client.get('/files/images/cat9k.17.09.01.bin', environ_overrides={'REMOTE_ADDR': '10.0.0.5'})
     assert response.status_code == 200
     assert _last_seen(app) > before
 

@@ -25,7 +25,7 @@ class Device(Base):
     serial: Mapped[str] = mapped_column(primary_key=True)  # '*' is the wildcard entry
     mac: Mapped[str | None]
     description: Mapped[str | None]
-    # Desired software version, e.g. '17.9.1'. Resolved to an image filename
+    # Desired software version, e.g. '17.09.01'. Resolved to an image filename
     # at /api/v1/provision-request time via a ZTPFile lookup (version ->
     # image is 1:1, enforced at upload) rather than storing a filename
     # directly here — see docs/decisions.md, "Version-based image mapping".
@@ -170,7 +170,7 @@ class ZTPFile(Base):
     filename:    Mapped[str] = mapped_column(primary_key=True)
     size_bytes:  Mapped[int]
     sha256:      Mapped[str]
-    # Software version this image corresponds to (e.g. '17.9.1') - only ever
+    # Software version this image corresponds to (e.g. '17.09.01') - only ever
     # set for file_type='image', always None for 'config'. Parsed from the
     # filename at upload time, or supplied manually when parsing fails.
     # Enforced 1:1 with version at upload (see drawbridge/api/files.py) so a
