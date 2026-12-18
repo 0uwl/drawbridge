@@ -1,8 +1,9 @@
 """Built-in syslog receiver. The ZTP script points the device's syslog at
 Drawbridge while it provisions (see scripts/ztp_script.py), and each message
-is stored as a DeviceLogEntry, tagged with the serial of the provisioning
-session whose IP it came from. Install/reboot messages also update that
-session's state (see device_events.py).
+is stored as a DeviceLogEntry, tagged with the serial the device puts in
+front of each message (`logging origin-id string <serial>`, set by the
+script). Install/reboot messages also update that serial's provisioning
+session state (see device_events.py).
 
 Runs inside the single Gunicorn worker as a gevent UDP server, started from
 the post_worker_init hook in gunicorn.conf.py, so it shares the app's
@@ -22,6 +23,12 @@ MAX_MESSAGE_LENGTH = 4096
 # Logs view needs.
 _PRI_PREFIX = re.compile(r'^<\d{1,3}>')
 
+# With `logging origin-id string <serial>` IOS XE puts the serial in front of
+# the timestamp, after the sequence number when sequence numbers are on:
+# "45: FJC2517X0AB: *Dec 18 10:00:00.123: %SYS-5-CONFIG_I: ...".
+# ponytail: layout not yet confirmed on a real switch; tighten once it is.
+_ORIGIN_ID = re.compile(r'^(?:\d+:\s*)?([A-Z][A-Z0-9]+):\s')
+
 
 def parse_message(data: bytes) -> str | None:
     message = data.decode('utf-8', errors='replace').strip()
@@ -31,24 +38,31 @@ def parse_message(data: bytes) -> str | None:
     return message[:MAX_MESSAGE_LENGTH]
 
 
+def parse_origin_id(message: str) -> str | None:
+    match = _ORIGIN_ID.match(message)
+    return match.group(1) if match else None
+
+
 def record_message(session_factory, ip: str, data: bytes) -> None:
     from drawbridge.device_events import detect_state
-    from drawbridge.queries import add_device_log_entry, find_active_session_by_ip, touch_session
+    from drawbridge.queries import add_device_log_entry, get_provisioning_session, touch_session
 
     message = parse_message(data)
     if message is None:
         return
 
+    # Not matched by source IP: a DHCP address can move to another device
+    # while a stale session still holds it. A line without an origin-id is
+    # stored untagged and touches no session.
+    serial = parse_origin_id(message)
     session = session_factory()
     try:
-        active = find_active_session_by_ip(session, ip)
+        active = get_provisioning_session(session, serial) if serial else None
         touch_session(active)
         state = detect_state(message)
         if active is not None and state is not None:
             active.state = state
-        add_device_log_entry(
-            session, serial=active.serial if active else None, source='syslog', message=message,
-        )
+        add_device_log_entry(session, serial=serial, source='syslog', message=message)
         session.commit()
     except Exception:
         session.rollback()

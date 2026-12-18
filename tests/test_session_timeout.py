@@ -119,10 +119,10 @@ def test_file_download_refreshes_last_seen_by_ip(app, client, logged_in_client):
     assert _last_seen(app) > before
 
 
-def test_syslog_message_refreshes_last_seen(app):
+def test_syslog_message_refreshes_last_seen_by_origin_id(app):
     _add_session(app, ip='10.0.0.5', last_seen_minutes_ago=30)
     before = _last_seen(app)
-    syslog_receiver.record_message(app.extensions['db_session_factory'], '10.0.0.5', b'<14>reloading')
+    syslog_receiver.record_message(app.extensions['db_session_factory'], '10.0.0.5', b'<14>9: FJC0001: reloading')
     assert _last_seen(app) > before
 
 

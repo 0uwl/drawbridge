@@ -44,6 +44,15 @@ syslog over UDP/TCP, so Drawbridge needs a listener. A gevent UDP server
 inside the Gunicorn worker replaces rsyslog, a FIFO, a poller process and
 the s6 supervisor that ran them. See [logging.md](logging.md).
 
+## Syslog is matched by origin-id, not source IP
+
+Syslog lines used to be matched to a session by the sender's IP. A DHCP
+address can move to another device while a stale session still holds it,
+and that device's lines then kept the stale session alive and changed its
+state. The script now sets `logging origin-id string <serial>`, so every
+message names its device, and the receiver ignores the source IP. UDP
+syslog can be spoofed either way; Drawbridge assumes a trusted network.
+
 ## Unregistered serials get the defaults
 
 A registered serial gets its

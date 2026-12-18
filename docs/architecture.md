@@ -58,8 +58,8 @@ port. See [database.md](database.md).
 3. The device fetches `/ztp.py`. Drawbridge serves `scripts/ztp_script.py`
    with the URL the device used filled in, so the script knows where to call
    back without any hand-edited constant.
-4. The script points the device's syslog at Drawbridge (UDP 514), reads its
-   own serial from `show version`, and calls
+4. The script reads its own serial from `show version`, points the device's
+   syslog at Drawbridge (UDP 514) with that serial as the origin-id, and calls
    `GET /api/v1/provision-request?serial=...&version=...`.
 5. Drawbridge looks the serial up:
    - registered → `200` with that device's version and config;
@@ -70,7 +70,7 @@ port. See [database.md](database.md).
 
    The response names an image only if the device isn't already on the
    desired version. On `200` a `ProvisioningSession` row records the device's IP, so its
-   syslog lines can be tagged with its serial.
+   file downloads can be matched to it.
 6. The script reports its model and version, downloads the image
    if there is one, applies the config, and logs its progress and state to
    `/api/v1/device-logs`. Installing the image is disabled for now: it will
@@ -82,14 +82,14 @@ port. See [database.md](database.md).
    can be provisioned again. If a device stops contacting Drawbridge, its
    session times out (see "Stuck sessions" below), or an operator can
    cancel it from the Sessions view.
-8. The script removes the `logging host` line it added and the files it
-   wrote.
+8. The script removes the `logging host` and `logging origin-id` lines it
+   added and the files it wrote.
 
 ## Stuck sessions
 
 Every contact from a device refreshes its session's `last_seen_at`:
-provision-request, device log lines (matched by serial), and file
-downloads and syslog messages (matched by source IP). A background
+provision-request, device log lines and syslog messages (matched by
+serial), and file downloads (matched by source IP). A background
 greenlet (`drawbridge/session_reaper.py`, started next to the syslog
 receiver) checks every minute and ends any session that has been silent for
 longer than the **session timeout** (Settings, default 60 minutes, `0` =
