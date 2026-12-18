@@ -190,6 +190,19 @@ the Quadlet unit from the release's tag, so the unit and the image match.
 Every device interaction is a plain synchronous
 HTTP request.
 
+## Uploads stream straight to `FILES_PATH`
+
+Werkzeug spools each uploaded file to `/tmp` by default, which is a tmpfs
+(RAM) in the container, and the handler then copied it to `FILES_PATH`. A
+1-2 GB image could fill the tmpfs or the host's memory, and the copy was
+one loop of disk I/O with no gevent yield, so every other request and the
+syslog receiver stalled until it finished. `files.UploadRequest` makes
+Werkzeug write each file part to a `.upload-*` temp file in `FILES_PATH`
+and hash it as it arrives. Reading from the socket yields to gevent between
+chunks, and the handler only checks the hash and moves the file into place
+with `os.rename` on the same filesystem. Replacing an image's version
+mapping removes the old file only after the new one is committed.
+
 ## Adding many devices uses one request per serial
 
 The Devices page posts

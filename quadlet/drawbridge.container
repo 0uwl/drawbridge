@@ -92,7 +92,8 @@ Environment=SECRET_KEY=CHANGE_ME_use_openssl_rand_hex_32
 # first login, since it sits here in plaintext.
 #Environment=ADMIN_PASSWORD=
 
-# The app only ever writes under /app/data, /app/files and /tmp.
+# The app only ever writes under /app/data, /app/files and /tmp. Uploads go
+# straight to /app/files, so this tmpfs never holds an image.
 ReadOnly=true
 Tmpfs=/tmp
 

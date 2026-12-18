@@ -88,7 +88,8 @@ log once (`journalctl --user -u drawbridge`); see
   built-in syslog receiver on UDP `$SYSLOG_LISTEN_PORT` (default 10514).
 - `/app/data` (SQLite database) and `/app/files` (images, configs)
   are bind mounts. The rest of the filesystem is read-only at
-  runtime, with a tmpfs on `/tmp`.
+  runtime, with a tmpfs on `/tmp`. Uploads don't pass through `/tmp`; they
+  are streamed straight into `/app/files`.
 
 The Quadlet unit (`quadlet/drawbridge.container`) publishes `8080/tcp`
 and host `514/udp` to container `10514/udp`. Port 514 is privileged and the
@@ -174,7 +175,7 @@ podman manifest push drawbridge-manifest <registry>/drawbridge:latest
 | `SYSLOG_PORT` | `514` | Syslog port the ZTP script tells devices to send to, i.e. the host side of the published UDP port |
 | `DATABASE_PATH` | `/app/data/drawbridge.db` | SQLite database file |
 | `SQLITE_BUSY_TIMEOUT_MS` | `1000` | Per-connection `PRAGMA busy_timeout`; see [database.md](database.md) |
-| `FILES_PATH` | `/app/files` | Root for uploaded files; `images/` and `configs/` are created on startup |
+| `FILES_PATH` | `/app/files` | Root for uploaded files; `images/` and `configs/` are created on startup. Uploads in progress are written here as `.upload-*` (left over ones are removed on startup), so it needs room for one extra copy of the largest image |
 | `ZTP_SCRIPT_PATH` | `scripts/ztp_script.py` in the app | Template served at `/ztp.py`. `{{DRAWBRIDGE_URL}}` and `{{SYSLOG_PORT}}` in it are filled in per request |
 | `LOG_LEVEL` | `INFO` | `TRACE`/`DEBUG`/`INFO`/`WARNING`/`ERROR`. `TRACE` also logs every successful API response with the user and IP |
 | `SESSION_TIMEOUT_MINUTES` | `60` | Seeds the session timeout on first run only; change it later in Settings. Minutes without contact from a device before its provisioning session ends as timed out. `0` = never |
