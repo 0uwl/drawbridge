@@ -487,3 +487,53 @@ def test_put_hash_updates_db_record(app, logged_in_client, route, filename):
     with app.app_context():
         f = get_session().get(ZTPFile, (ROUTE_TYPE[route], filename))
         assert f.sha256 == VALID_HASH
+
+
+# --- streaming uploads (UploadRequest) ---
+
+def _leftover_uploads(app):
+    return [n for n in os.listdir(app.config['FILES_PATH']) if n.startswith('.upload-')]
+
+
+def test_upload_streams_to_files_path_without_spooling(app, logged_in_client, monkeypatch):
+    """Werkzeug's default spools file parts to /tmp (RAM in the container);
+    uploads must bypass it."""
+    import werkzeug.formparser
+
+    def no_spool(*args, **kwargs):
+        raise AssertionError('upload was spooled')
+
+    monkeypatch.setattr(werkzeug.formparser, 'SpooledTemporaryFile', no_spool)
+    content = b'x' * (2 * 1024 * 1024)
+    assert upload(logged_in_client, 'configs', 'big.cfg', content).status_code == 201
+    with open(os.path.join(app.config['FILES_PATH'], 'configs', 'big.cfg'), 'rb') as f:
+        assert f.read() == content
+    with app.app_context():
+        f = get_session().get(ZTPFile, ('config', 'big.cfg'))
+        assert f.size_bytes == len(content)
+        assert f.sha256 == hashlib.sha256(content).hexdigest()
+    assert _leftover_uploads(app) == []
+
+
+def test_rejected_upload_leaves_no_temp_file(app, logged_in_client):
+    response = upload(logged_in_client, 'configs', 'spine.cfg', sha256='0' * 64)
+    assert response.get_json()['error'] == 'hash_mismatch'
+    assert _leftover_uploads(app) == []
+    assert not os.path.exists(os.path.join(app.config['FILES_PATH'], 'configs', 'spine.cfg'))
+
+
+def test_replace_with_bad_hash_keeps_the_old_image(app, logged_in_client):
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.09.01')
+    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', sha256='0' * 64, version='17.09.01', replace='true')
+    assert response.get_json()['error'] == 'hash_mismatch'
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'ios-xe-a.bin')) is not None
+    assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'images', 'ios-xe-a.bin'))
+
+
+def test_startup_removes_leftover_uploads(app):
+    from drawbridge.main import create_app
+    leftover = os.path.join(app.config['FILES_PATH'], '.upload-crashed')
+    open(leftover, 'wb').close()
+    create_app(dict(app.config))
+    assert not os.path.exists(leftover)

@@ -38,6 +38,8 @@ def create_app(config_dict: dict = {}):
     """
 
     app = Flask(__name__, static_folder=None)
+    from drawbridge.api.files import UploadRequest
+    app.request_class = UploadRequest  # uploads stream straight to FILES_PATH
 
     # Configuration (env vars per docs/deployment.md, overridable via config_dict for tests)
     app.config['DATABASE_PATH'] = os.getenv('DATABASE_PATH', DATABASE_PATH)
@@ -125,6 +127,9 @@ def create_app(config_dict: dict = {}):
 
     for subdir in ('images', 'configs'):
         os.makedirs(os.path.join(app.config['FILES_PATH'], subdir), exist_ok=True)
+    from drawbridge.api.files import UPLOAD_TMP_PREFIX
+    for leftover in Path(app.config['FILES_PATH']).glob(UPLOAD_TMP_PREFIX + '*'):
+        leftover.unlink(missing_ok=True)
 
     init_login_manager(app)
     limiter.init_app(app)
