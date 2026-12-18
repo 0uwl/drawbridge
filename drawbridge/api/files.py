@@ -18,7 +18,7 @@ from drawbridge.queries import (
     touch_session_by_ip,
     update_file_hash,
 )
-from drawbridge.utils import allowed_file, error_response, is_valid_sha256, parse_version_from_filename, success_response
+from drawbridge.utils import allowed_file, error_response, is_valid_sha256, is_valid_version, parse_version_from_filename, success_response
 
 CHUNK_SIZE = 64 * 1024
 
@@ -92,8 +92,14 @@ def _handle_upload(file_type: str):
         version = request.form.get('version', '').strip() or parse_version_from_filename(safe_name)
         if not version:
             return error_response(
-                'Could not determine a version from the filename — supply one explicitly',
+                'Could not determine a version from the filename — supply one explicitly (XX.YY.ZZ)',
                 'version_required',
+                code=422,
+            )
+        if not is_valid_version(version):
+            return error_response(
+                f"Version '{version}' must be written as show version prints it: XX.YY.ZZ, e.g. 17.09.04 or 17.09.04a",
+                'invalid_version',
                 code=422,
             )
         conflict = get_file_by_version(db_session, 'image', version)

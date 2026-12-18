@@ -119,12 +119,12 @@ To customise the script, point `ZTP_SCRIPT_PATH` at your own copy.
 ## Version-based image mapping
 
 Since v0.4.0, allowlist entries name a desired version, not a file. An operator sets `Device.version` (e.g.
-`17.9.1`), not an image filename; `/api/v1/provision-request` resolves it
+`17.09.01`), not an image filename; `/api/v1/provision-request` resolves it
 to a `ZTPFile` via a `version` column enforced 1:1 with images at upload
 time (`POST /files/images` — two images can't claim the same version;
 uploading one that would is a `409 version_conflict` unless the operator
 explicitly opts into replacing the mapping). The comparison against what
-the device reports is exact string equality on the parsed `X.X.X` form,
+the device reports is exact string equality on the version string (format below),
 not a "minimum version" check — deliberately: this is the exact version
 a device should end up at, not a floor, so a device newer than desired is
 still pushed to (and can be downgraded to) exactly what's set. **Fail
@@ -132,11 +132,16 @@ closed on a dangling mapping:** if `Device.version` is set but its
 `ZTPFile` was deleted afterward (`DELETE /files/images/<filename>` warns
 before this, requiring `confirm=true` — see [api.md](api.md)),
 `/provision-request` denies the request outright rather than silently
-proceeding with config only. **Unverified without real hardware:**
-whether the device-reported version string (from `show version`) and the
-parsed/operator-supplied image version always normalize to the same
-`X.X.X` shape — equality matching is only correct if they do; this needs
-confirming against a real C9200CX before relying on it in production.
+proceeding with config only. **One spelling of a version:** the comparison is exact string equality,
+so both sides use the form the first line of `show version` prints:
+zero-padded `XX.YY.ZZ` plus an optional rebuild letter
+(`Cisco IOS XE Software, Version 17.09.04a`). The script's regex only
+matches that form, which skips the unpadded `Version 17.9.4a` further down
+the output, and image uploads reject anything else (`422 invalid_version`).
+Normalising instead (stripping zeros) was rejected: requiring the device's
+own spelling is less code and there's nothing to get subtly wrong. Rows
+stored before this rule (e.g. `17.9.1`) aren't migrated; re-upload or
+re-enter them.
 
 ## Wildcard allowlist entry
 

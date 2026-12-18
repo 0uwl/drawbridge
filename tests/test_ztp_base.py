@@ -51,7 +51,9 @@ def fake_cli(monkeypatch):
             return (
                 'System serial number : {0}\n'
                 'Model Number          : {1}\n'
-                'Version 17.9.1\n'
+                'Cisco IOS XE Software, Version 17.09.04a\n'
+                'Cisco IOS Software [Cupertino], Catalyst L3 Switch Software (CAT9K_IOSXE), '
+                'Version 17.9.4a, RELEASE SOFTWARE (fc3)\n'
             ).format(module.serial.replace('-', ''), module.platform)
         if command == 'show interfaces vlan 1':
             return ('Vlan1 is up, line protocol is up\n'
@@ -128,7 +130,7 @@ def test_get_device_info_parses_show_version_output(ztp_script_mock, fake_cli):
 
     assert serial == 'FJC2517X0AB'
     assert model == 'C9200CX-12P-2X2G'
-    assert version == '17.9.1'
+    assert version == '17.09.04a'
     assert ip == '192.168.100.50'
     assert mac == '00:1b:0c:12:34:56'
 

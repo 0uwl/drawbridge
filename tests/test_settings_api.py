@@ -282,22 +282,22 @@ def test_get_defaults_returns_nulls_when_unset(logged_in_client):
 
 
 def test_put_defaults_requires_admin(logged_in_client):
-    response = logged_in_client.put(f'{BASE}/settings/defaults', json={'version': '17.9.1'})
+    response = logged_in_client.put(f'{BASE}/settings/defaults', json={'version': '17.09.01'})
     assert response.status_code == 403
 
 
 def test_put_defaults_sets_and_clears_values(logged_in_admin_client, client):
-    assert _upload(logged_in_admin_client, 'images', 'cat9k.17.9.1.bin').status_code == 201
+    assert _upload(logged_in_admin_client, 'images', 'cat9k.17.09.01.bin').status_code == 201
     assert _upload(logged_in_admin_client, 'configs', 'base.cfg').status_code == 201
 
-    response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'version': '17.9.1', 'config_file': 'base.cfg'})
+    response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'version': '17.09.01', 'config_file': 'base.cfg'})
     assert response.status_code == 200
-    assert response.get_json()['payload'] == {'version': '17.9.1', 'config_file': 'base.cfg'}
+    assert response.get_json()['payload'] == {'version': '17.09.01', 'config_file': 'base.cfg'}
 
     # An unregistered device now gets these defaults
     response = client.get(f'{BASE}/provision-request', query_string={'serial': 'NEW-0001', 'version': '17.0.0'})
     assert response.status_code == 200
-    assert response.get_json()['payload']['image'] == 'cat9k.17.9.1.bin'
+    assert response.get_json()['payload']['image'] == 'cat9k.17.09.01.bin'
 
     response = logged_in_admin_client.put(f'{BASE}/settings/defaults', json={'version': '', 'config_file': None})
     assert response.get_json()['payload'] == {'version': None, 'config_file': None}

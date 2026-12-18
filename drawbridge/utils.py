@@ -64,12 +64,20 @@ def is_valid_sha256(value: str) -> bool:
     return bool(_SHA256_RE.fullmatch(value))
 
 
-_VERSION_RE = re.compile(r'(\d+\.\d+\.\d+)')
+# IOS XE's own zero-padded form, as `show version` prints it on its first
+# line ("Cisco IOS XE Software, Version 17.09.04a"), rebuild letter included.
+# Versions are compared as exact strings, so only this one spelling is allowed.
+VERSION_PATTERN = r'\d{2}\.\d{2}\.\d{2}[a-z]?'
+_VERSION_RE = re.compile(rf'(?<!\d)({VERSION_PATTERN})(?![\d])')
+
+
+def is_valid_version(value: str) -> bool:
+    return re.fullmatch(VERSION_PATTERN, value) is not None
 
 
 def parse_version_from_filename(filename: str) -> str | None:
-    """Best-effort X.X.X version extraction from an image filename (e.g.
-    'cat9k_iosxe.17.9.1.SPA.bin' -> '17.9.1'). Returns None when no such
+    """Best-effort XX.YY.ZZ version extraction from an image filename (e.g.
+    'cat9k_iosxe.17.09.04a.SPA.bin' -> '17.09.04a'). Returns None when no such
     pattern is found — the caller falls back to asking the operator to
     supply it manually, same UX as the sha256 field."""
     match = _VERSION_RE.search(filename)

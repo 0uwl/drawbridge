@@ -19,13 +19,13 @@ def upload(client, route, filename, content=b'test content', sha256=None, versio
         data['sha256'] = sha256
     if route == 'images':
         # Most tests here don't care about version resolution at all — default
-        # to the filename itself (an arbitrary but per-filename-unique string,
-        # no X.X.X format enforced server-side) so unrelated uploads never
-        # collide on the 1:1 version->image mapping. Tests that actually
-        # exercise parsing/conflict behavior pass version=None (opt out
-        # entirely) or an explicit version.
+        # to a valid XX.YY.ZZ derived from the filename, unique per filename,
+        # so unrelated uploads never collide on the 1:1 version->image
+        # mapping. Tests that actually exercise parsing/conflict behavior
+        # pass version=None (opt out entirely) or an explicit version.
         if version is _UNSET:
-            version = filename
+            n = int(hashlib.sha256(filename.encode()).hexdigest(), 16)
+            version = f'{n % 100:02d}.{n // 100 % 100:02d}.{n // 10000 % 100:02d}'
         if version is not None:
             data['version'] = version
     if replace is not None:
@@ -220,11 +220,31 @@ def test_upload_with_malformed_sha256_returns_422(logged_in_client, route, filen
 # --- POST /files/images — version parsing / 1:1 mapping ---
 
 def test_upload_image_parses_version_from_filename(app, logged_in_client):
-    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.9.1.SPA.bin', version=None)
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.09.01.SPA.bin', version=None)
     assert response.status_code == 201
     with app.app_context():
-        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.9.1.SPA.bin'))
-        assert f.version == '17.9.1'
+        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.09.01.SPA.bin'))
+        assert f.version == '17.09.01'
+
+
+def test_upload_image_parses_rebuild_suffix_from_filename(app, logged_in_client):
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.09.04a.SPA.bin', version=None)
+    assert response.status_code == 201
+    with app.app_context():
+        assert get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.09.04a.SPA.bin')).version == '17.09.04a'
+
+
+@pytest.mark.parametrize('version', ['17.9.1', '17.09.1', '17.09.04A', '17.09.04-a', 'latest'])
+def test_upload_image_rejects_version_not_in_show_version_form(logged_in_client, version):
+    response = upload(logged_in_client, 'images', 'firmware.bin', version=version)
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'invalid_version'
+
+
+def test_upload_image_rejects_unpadded_filename_version(logged_in_client):
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.9.1.SPA.bin', version=None)
+    assert response.status_code == 422
+    assert response.get_json()['error'] == 'version_required'
 
 
 def test_upload_image_returns_422_when_version_unparseable_and_not_supplied(logged_in_client):
@@ -234,11 +254,11 @@ def test_upload_image_returns_422_when_version_unparseable_and_not_supplied(logg
 
 
 def test_upload_image_explicit_version_overrides_parsed_value(app, logged_in_client):
-    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.9.1.SPA.bin', version='99.0.0')
+    response = upload(logged_in_client, 'images', 'cat9k_iosxe.17.09.01.SPA.bin', version='99.00.00')
     assert response.status_code == 201
     with app.app_context():
-        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.9.1.SPA.bin'))
-        assert f.version == '99.0.0'
+        f = get_session().get(ZTPFile, ('image', 'cat9k_iosxe.17.09.01.SPA.bin'))
+        assert f.version == '99.00.00'
 
 
 def test_upload_config_ignores_version_field(app, logged_in_client):
@@ -253,30 +273,30 @@ def test_upload_config_ignores_version_field(app, logged_in_client):
 
 
 def test_upload_image_returns_409_on_version_conflict(logged_in_client):
-    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
-    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.09.01')
+    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.09.01')
     assert response.status_code == 409
     assert response.get_json()['error'] == 'version_conflict'
 
 
 def test_upload_image_version_conflict_leaves_existing_mapping_untouched(app, logged_in_client):
-    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
-    upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.09.01')
+    upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.09.01')
     with app.app_context():
         assert get_session().get(ZTPFile, ('image', 'ios-xe-a.bin')) is not None
         assert get_session().get(ZTPFile, ('image', 'ios-xe-b.bin')) is None
 
 
 def test_upload_image_replace_true_supersedes_existing_mapping(app, logged_in_client):
-    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.9.1')
-    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.9.1', replace='true')
+    upload(logged_in_client, 'images', 'ios-xe-a.bin', version='17.09.01')
+    response = upload(logged_in_client, 'images', 'ios-xe-b.bin', version='17.09.01', replace='true')
     assert response.status_code == 201
 
     with app.app_context():
         assert get_session().get(ZTPFile, ('image', 'ios-xe-a.bin')) is None
         f = get_session().get(ZTPFile, ('image', 'ios-xe-b.bin'))
         assert f is not None
-        assert f.version == '17.9.1'
+        assert f.version == '17.09.01'
     assert not os.path.exists(os.path.join(app.config['FILES_PATH'], 'images', 'ios-xe-a.bin'))
     assert os.path.isfile(os.path.join(app.config['FILES_PATH'], 'images', 'ios-xe-b.bin'))
 
@@ -395,10 +415,10 @@ def test_delete_only_removes_file_of_matching_type(app, logged_in_client):
 # --- DELETE /files/images/<filename> — in-use warning (docs/decisions.md) ---
 
 def test_delete_image_in_use_by_allowlist_returns_409_without_confirm(app, logged_in_client):
-    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.09.01')
     with app.app_context():
         session = get_session()
-        session.add(Device(serial='SN1', version='17.9.1', added_by='operator'))
+        session.add(Device(serial='SN1', version='17.09.01', added_by='operator'))
         session.commit()
 
     response = logged_in_client.delete(f'{BASE}/images/firmware.bin')
@@ -410,10 +430,10 @@ def test_delete_image_in_use_by_allowlist_returns_409_without_confirm(app, logge
 
 
 def test_delete_image_in_use_with_confirm_true_succeeds(app, logged_in_client):
-    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.09.01')
     with app.app_context():
         session = get_session()
-        session.add(Device(serial='SN1', version='17.9.1', added_by='operator'))
+        session.add(Device(serial='SN1', version='17.09.01', added_by='operator'))
         session.commit()
 
     response = logged_in_client.delete(f'{BASE}/images/firmware.bin?confirm=true')
@@ -424,7 +444,7 @@ def test_delete_image_in_use_with_confirm_true_succeeds(app, logged_in_client):
 
 
 def test_delete_image_not_in_use_succeeds_without_confirm(app, logged_in_client):
-    upload(logged_in_client, 'images', 'firmware.bin', version='17.9.1')
+    upload(logged_in_client, 'images', 'firmware.bin', version='17.09.01')
     response = logged_in_client.delete(f'{BASE}/images/firmware.bin')
     assert response.status_code == 200
 

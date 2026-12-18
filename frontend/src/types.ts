@@ -18,7 +18,7 @@ export interface Device {
   serial: string
   mac: string | null
   description: string | null
-  // Desired software version (X.X.X). Resolved to an image filename at
+  // Desired software version (XX.YY.ZZ, e.g. 17.09.04a). Resolved to an image filename at
   // /api/v1/provision-request time via a ZTPFile lookup, not stored here.
   version: string | null
   config_file: string | null

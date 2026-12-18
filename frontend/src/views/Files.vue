@@ -198,7 +198,7 @@ function statusProgressClass(status: UploadStatus): string {
               v-if="s.fileType === 'image'"
               v-model="s.version"
               type="text"
-              placeholder="version (auto-detected if blank)"
+              placeholder="XX.YY.ZZ (auto-detected if blank)"
               :aria-label="`Version of ${s.file.name}`"
               class="input input-bordered input-xs font-mono w-48"
             />

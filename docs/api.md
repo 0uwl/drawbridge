@@ -30,7 +30,7 @@ A plain `GET` with query-string parameters, since IOS XE's `copy` can't
 send a request body:
 
 ```
-GET /api/v1/provision-request?serial=FJC2517X0AB&version=17.9.1&mac=aa:bb:cc:dd:ee:ff
+GET /api/v1/provision-request?serial=FJC2517X0AB&version=17.09.01&mac=aa:bb:cc:dd:ee:ff
 ```
 
 `version` is what the device runs now. `mac` is optional and only recorded.
@@ -62,7 +62,7 @@ from Settings. Responses:
 | DELETE | `/api/v1/devices/sessions/<serial>` | Cancel a session that will never finish (device died, script failed before reporting). Logs a `provision_canceled` event; a late report from the device then gets `404 device_not_active` |
 | GET | `/api/v1/log` | Provisioning log within the retention window |
 | GET | `/api/v1/device-logs?serial=…` | Device log feed (script lines and syslog), newest first. Without `after_id`, only the newest 500 rows. `after_id` returns every row newer than that id, for polling |
-| GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed. The version is taken from the optional `version` field or parsed from the filename (`422 version_required` if neither works). One image per version: `409 version_conflict` unless `replace=true` |
+| GET, POST | `/files/images` | List / upload images. Optional `sha256` form field must match the upload, otherwise it's computed. The version is taken from the optional `version` field or parsed from the filename (`422 version_required` if neither works). It must be zero-padded `XX.YY.ZZ` with an optional lowercase rebuild letter, as the first line of `show version` prints it (`17.09.04`, `17.09.04a`), otherwise `422 invalid_version`. One image per version: `409 version_conflict` unless `replace=true` |
 | GET, POST | `/files/configs` | List / upload configs |
 | PUT | `/files/<type>/<filename>` | Update a file's stored sha256 |
 | DELETE | `/files/<type>/<filename>` | Delete a file. `409 image_in_use` if devices are assigned the image's version, unless `?confirm=true` |
